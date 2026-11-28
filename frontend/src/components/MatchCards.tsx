@@ -1,0 +1,200 @@
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Briefcase, Eye, Mail, X } from "lucide-react";
+import { errorMessage, post } from "../lib/api";
+import { useToast } from "../context/ToastContext";
+import { cn, prettyStatus, relativeTime, scoreTone } from "../lib/format";
+import type { JobMatch, StartupMatch } from "../lib/types";
+import { Badge, Button, ScoreRing } from "./ui";
+
+export function StartupMatchCard({ match, onChanged }: { match: StartupMatch; onChanged?: () => void }) {
+  const toast = useToast();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState("");
+
+  const setStatus = async (status: "saved" | "dismissed" | "new") => {
+    setBusy(status);
+    try {
+      if (status === "saved") await post(`/matches/${match.id}/save`);
+      else await post(`/matches/${match.id}/status`, { status });
+      toast.success(status === "saved" ? "Saved to your shortlist" : `Marked ${status}`);
+      onChanged?.();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const draft = async () => {
+    setBusy("email");
+    try {
+      const res = await post<any>("/emails/generate", {
+        startup_id: match.startup_id,
+        mode: match.has_active_job ? "job_opening" : "founder_outreach",
+      });
+      if (res.draft) navigate(`/email-studio/${res.draft.id}`);
+      else navigate("/email-studio");
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <div className="surface flex flex-col gap-3 p-4">
+      <div className="flex items-start gap-3">
+        <ScoreRing score={match.score} size={58} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <Link to={`/startups/${match.startup_id}`} className="truncate text-sm font-semibold text-slate-100 hover:text-brand-300">
+              {match.startup?.name || "Startup"}
+            </Link>
+            {match.status !== "new" && <Badge>{prettyStatus(match.status)}</Badge>}
+            {match.is_new && <Badge className="border-brand-500/30 bg-brand-500/10 text-brand-300">New</Badge>}
+          </div>
+          <p className="truncate text-xs text-slate-500">
+            {match.potential_role || "Potential fit"} · {match.startup?.industry || "technology"}
+            {match.startup?.location ? ` · ${match.startup.location}` : ""}
+          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className={cn("font-semibold", scoreTone(match.score).text)}>{Math.round(match.score)}% fit</span>
+            <span className="text-slate-500">confidence {(match.confidence * 100).toFixed(0)}%</span>
+            {match.has_active_job ? (
+              <span className="flex items-center gap-1 text-emerald-400">
+                <Briefcase className="h-3 w-3" /> {match.active_job_count} verified opening(s)
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 text-amber-400">
+                <Eye className="h-3 w-3" /> potential fit
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <p className="line-clamp-3 text-xs leading-relaxed text-slate-400">{match.explanation}</p>
+
+      {match.relevant_skills?.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {match.relevant_skills.slice(0, 7).map((s) => (
+            <span key={s} className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+              {s}
+            </span>
+          ))}
+          {match.skill_gaps?.slice(0, 3).map((s) => (
+            <span key={s} className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+              gap: {s}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-ink-700/60 pt-3">
+        <Link to={`/startups/${match.startup_id}`}>
+          <Button size="sm" variant="secondary">
+            Details
+          </Button>
+        </Link>
+        <Button size="sm" icon={Mail} onClick={draft} loading={busy === "email"}>
+          Draft email
+        </Button>
+        <Button
+          size="sm"
+          variant={match.status === "saved" ? "success" : "outline"}
+          onClick={() => setStatus("saved")}
+          loading={busy === "saved"}
+        >
+          Save
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={X}
+          onClick={() => setStatus("dismissed")}
+          loading={busy === "dismissed"}
+          className="ml-auto text-slate-500 hover:text-rose-300"
+        >
+          Dismiss
+        </Button>
+      </div>
+      <p className="text-[10px] text-slate-600">Calculated {relativeTime(match.calculated_at)} · {match.ai_mode}</p>
+    </div>
+  );
+}
+
+export function JobMatchCard({ match, onChanged }: { match: JobMatch; onChanged?: () => void }) {
+  const toast = useToast();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState("");
+
+  const draft = async () => {
+    setBusy("email");
+    try {
+      const res = await post<any>("/emails/generate", {
+        startup_id: match.startup_id,
+        job_id: match.job_id,
+        mode: "job_opening",
+      });
+      if (res.draft) navigate(`/email-studio/${res.draft.id}`);
+      else navigate("/email-studio");
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <div className="surface flex flex-col gap-3 p-4">
+      <div className="flex items-start gap-3">
+        <ScoreRing score={match.score} size={58} />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold text-slate-100">{match.job?.job_title || "Role"}</p>
+          <p className="truncate text-xs text-slate-500">
+            {match.job?.company_name} · {match.job?.location || "Location unlisted"}
+            {match.job?.is_remote ? " · Remote" : ""}
+          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className={cn("font-semibold", scoreTone(match.score).text)}>{Math.round(match.score)}% fit</span>
+            {match.has_vacancy ? (
+              <span className="text-emerald-400">verified vacancy</span>
+            ) : (
+              <span className="text-amber-400">announcement only</span>
+            )}
+            <span className="text-slate-500">{match.job?.employment_type}</span>
+          </div>
+        </div>
+      </div>
+
+      <p className="line-clamp-2 text-xs text-slate-400">{match.explanation}</p>
+
+      <div className="flex flex-wrap gap-1">
+        {match.matched_skills?.slice(0, 7).map((s) => (
+          <span key={s} className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+            {s}
+          </span>
+        ))}
+        {match.missing_skills?.slice(0, 3).map((s) => (
+          <span key={s} className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+            gap: {s}
+          </span>
+        ))}
+      </div>
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-ink-700/60 pt-3">
+        {match.job?.application_url && (
+          <a href={match.job.application_url} target="_blank" rel="noreferrer">
+            <Button size="sm" variant="secondary">
+              Apply at source
+            </Button>
+          </a>
+        )}
+        <Button size="sm" icon={Mail} onClick={draft} loading={busy === "email"}>
+          Draft email
+        </Button>
+      </div>
+    </div>
+  );
+}

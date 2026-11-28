@@ -1,0 +1,236 @@
+"""GitHub integration: dependency parsing, sync, project intelligence, API flow."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from app.models import GitHubAccount, Repository
+from app.services.github_service import (
+    GitHubClient,
+    heuristic_project_intel,
+    ownership_type,
+    parse_dependencies,
+)
+from tests import factories
+
+
+REPO_PAYLOAD = {
+    "id": 101,
+    "name": "recoveriq-pro",
+    "full_name": "Jaswanth-arjun/recoveriq-pro",
+    "description": "Recovery tracking dashboard for post-surgery patients",
+    "html_url": "https://github.com/Jaswanth-arjun/recoveriq-pro",
+    "homepage": "https://recoveriq.test",
+    "language": "Python",
+    "topics": ["ai", "dashboard"],
+    "stargazers_count": 7,
+    "forks_count": 1,
+    "watchers_count": 7,
+    "open_issues_count": 0,
+    "size": 2400,
+    "fork": False,
+    "archived": False,
+    "private": False,
+    "default_branch": "main",
+    "owner": {"login": "Jaswanth-arjun"},
+    "pushed_at": "2026-02-01T10:00:00Z",
+}
+
+
+class FakeGitHubClient:
+    def __init__(self, token=None):
+        self.token = token
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, path, params=None, raw=False):
+        if path == "/users/Jaswanth-arjun":
+            return {
+                "login": "Jaswanth-arjun",
+                "id": 4242,
+                "avatar_url": "https://avatars.example/u/4242",
+                "html_url": "https://github.com/Jaswanth-arjun",
+                "bio": "CS student building full stack apps",
+                "company": "",
+                "location": "Hyderabad, India",
+                "public_repos": 12,
+                "followers": 3,
+            }
+        return None
+
+    def list_repos(self, login=None):
+        return [REPO_PAYLOAD]
+
+    def languages(self, full_name):
+        return {"Python": 12000, "JavaScript": 5000, "HTML": 900}
+
+    def readme(self, full_name):
+        return (
+            "RecoverIQ Pro helps clinicians track patient recovery.\n\n"
+            "- Real-time recovery score dashboard\n"
+            "- Role-based access for nurses and doctors\n"
+        )
+
+    def root_tree(self, full_name):
+        # Mirrors the real client, which filters secret-looking entries.
+        return ["README.md", "package.json", "requirements.txt", "src/"]
+
+    def file_text(self, full_name, path):
+        if path == "package.json":
+            return '{"dependencies":{"react":"18.2.0","next":"14.0.0"},"devDependencies":{"typescript":"5.3.0"}}'
+        if path == "requirements.txt":
+            return "fastapi==0.110.0\nsqlalchemy>=2.0\n# comment line\n"
+        return None
+
+    def releases(self, full_name):
+        return [{"name": "v1.0", "published_at": "2026-01-05", "url": "https://github.com/x/releases/1"}]
+
+    def paginated_count(self, path, params=None):
+        return 14
+
+    def user_commit_count(self, full_name, login):
+        return 57
+
+
+def test_parse_dependencies_common_files():
+    assert parse_dependencies(
+        "package.json", '{"dependencies":{"react":"18"},"devDependencies":{"typescript":"5"}}'
+    ) == ["react", "typescript"]
+    assert parse_dependencies("requirements.txt", "fastapi>=0.1\n# ignore me\n- extra\nsqlalchemy") == [
+        "fastapi",
+        "sqlalchemy",
+    ]
+    assert parse_dependencies("pom.xml", "<artifactId>spring-boot-starter-web</artifactId>") == [
+        "spring-boot-starter-web"
+    ]
+
+
+def test_ownership_detection():
+    assert ownership_type(REPO_PAYLOAD, "Jaswanth-arjun") == "owner"
+    assert ownership_type({**REPO_PAYLOAD, "owner": {"login": "someone-else"}}, "Jaswanth-arjun") == "team_contributor"
+    assert ownership_type({**REPO_PAYLOAD, "fork": True}, "Jaswanth-arjun") == "forked"
+
+
+def test_heuristic_project_intel_is_grounded():
+    repo = Repository(
+        name="recoveriq-pro",
+        full_name="Jaswanth-arjun/recoveriq-pro",
+        description="Recovery dashboard",
+        language="Python",
+        languages={"Python": 100, "JavaScript": 50},
+        readme_excerpt="A recovery dashboard.\n\n- Tracks patient scores\n- Exports reports\n",
+        dependencies=["fastapi", "react"],
+        topics=["ai"],
+        structure=["README.md", "src/"],
+        html_url="https://github.com/Jaswanth-arjun/recoveriq-pro",
+        ownership_type="owner",
+        is_fork=False,
+        stars=7,
+        forks=1,
+        last_pushed_at=datetime.now(timezone.utc),
+    )
+    intel = heuristic_project_intel(repo)
+    assert intel["project_name"] == "recoveriq-pro"
+    assert "Python" in intel["technologies"]
+    assert intel["quality_score"] > 0
+    assert any("README" in claim for claim in intel["verified_claims"])
+    assert any("not individually verified" in claim for claim in intel["unverified_claims"])
+
+
+def test_sync_repositories_builds_evidence(db, user_session, monkeypatch):
+    import app.services.github_service as gh
+
+    user = factories.get_user(db, user_session["email"])
+    account = GitHubAccount(user_id=user.id, login="Jaswanth-arjun")
+    db.add(account)
+    db.flush()
+
+    monkeypatch.setattr(gh, "GitHubClient", FakeGitHubClient)
+    stats = gh.sync_repositories(db, account)
+    db.commit()
+
+    assert stats["created"] == 1
+    assert stats["errors"] == []
+    repo = account.repositories[0]
+    assert repo.full_name == "Jaswanth-arjun/recoveriq-pro"
+    assert repo.languages == {"Python": 12000, "JavaScript": 5000, "HTML": 900}
+    assert repo.language == "Python"
+    assert {"react", "next", "typescript", "fastapi", "sqlalchemy"} <= set(repo.dependencies)
+    # Secret-looking files are never requested or recorded.
+    assert ".env" not in repo.structure
+    assert repo.ownership_type == "owner"
+    assert repo.user_commit_count == 57
+    assert repo.analysis_status != "analyzed"
+
+    profile = factories.make_profile(db, user.id, skills=["Python", "React", "FastAPI"])
+    intel = gh.analyze_repository(db, repo, profile)
+    db.commit()
+    assert intel is not None
+    assert intel.quality_score > 0
+    assert "React" in intel.technologies or "react" in [t.lower() for t in intel.technologies]
+    assert intel.ai_mode == "heuristic"
+    assert repo.analysis_status == "analyzed"
+
+
+def test_github_status_defaults(client, auth):
+    resp = client.get("/api/github/status", headers=auth)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is False
+    assert body["oauth_configured"] is False
+    assert body["repositories"] == 0
+
+
+def test_oauth_connect_rejected_when_unconfigured(client, auth):
+    resp = client.get("/api/github/connect", headers=auth)
+    assert resp.status_code == 503
+    assert "GITHUB_CLIENT_ID" in resp.json()["detail"]
+
+
+def test_public_connect_requires_username(client, auth):
+    resp = client.post("/api/github/public", json={}, headers=auth)
+    assert resp.status_code == 400
+
+
+def test_public_connect_flow(client, auth, db, monkeypatch):
+    import app.api.routes.github as gh_routes
+
+    monkeypatch.setattr(gh_routes, "GitHubClient", FakeGitHubClient)
+    monkeypatch.setattr(
+        gh_routes,
+        "sync_repositories",
+        lambda db_, account: {"fetched": 1, "created": 1, "updated": 0, "analyzed": 0, "errors": []},
+    )
+    monkeypatch.setattr(
+        gh_routes,
+        "analyze_all_repositories",
+        lambda db_, account, profile: {"analyzed": 0, "failed": 0},
+    )
+    monkeypatch.setattr(
+        gh_routes,
+        "recalculate_for_user",
+        lambda db_, user_, company_limit=120: {"ok": True, "startup_matches": 0, "job_matches": 0},
+    )
+
+    resp = client.post("/api/github/public", json={"username": "@Jaswanth-arjun"}, headers=auth)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["account"]["connected"] is True
+    assert body["account"]["account"]["login"] == "Jaswanth-arjun"
+    assert "access_token" not in resp.text.lower()
+    assert "token" not in body["account"]["account"]
+
+    status = client.get("/api/github/status", headers=auth).json()
+    assert status["connected"] is True
+    assert status["public_mode"] is True
+
+    repos = client.get("/api/github/repositories", headers=auth).json()
+    assert repos["connected"] is True
+
+    deleted = client.delete("/api/github/disconnect", headers=auth)
+    assert deleted.status_code == 200
+    assert client.get("/api/github/status", headers=auth).json()["connected"] is False
+    assert client.delete("/api/github/disconnect", headers=auth).status_code == 400

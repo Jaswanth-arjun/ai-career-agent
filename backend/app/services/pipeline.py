@@ -1,0 +1,457 @@
+"""Daily discovery + matching pipeline (used by Celery Beat and manual triggers)."""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.models import (
+    DiscoveryRun,
+    IntegrationStatus,
+    Job,
+    StartupCompany,
+    User,
+)
+from app.services.discovery.base import DiscoveredCompany, SourceResult, upsert_job, upsert_startup
+from app.services.discovery.sources import (
+    fetch_arbeitnow,
+    fetch_ashby,
+    fetch_greenhouse,
+    fetch_hn_hiring,
+    fetch_lever,
+    fetch_remotive,
+    fetch_yc_directory,
+)
+from app.services.emails import generate_email
+from app.services.founders import discover_founders
+from app.services.matching import recalculate_for_user
+from app.services.notifications import push_notifications
+from app.services.research import fetch_company_jobs, research_startup
+
+logger = logging.getLogger(__name__)
+
+MAX_RESEARCH_PER_RUN = 14
+MAX_FOUNDERS_PER_RUN = 10
+MAX_AUTO_EMAILS_PER_USER = 3
+
+
+def source_registry() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "greenhouse",
+            "label": "Greenhouse job boards",
+            "enabled": settings.enable_source_greenhouse,
+            "configured": bool(settings.greenhouse_board_list),
+            "requires_credentials": False,
+            "notes": "Public board API. Tokens configured via GREENHOUSE_BOARDS.",
+        },
+        {
+            "name": "lever",
+            "label": "Lever job boards",
+            "enabled": settings.enable_source_lever,
+            "configured": bool(settings.lever_company_list),
+            "requires_credentials": False,
+            "notes": "Public postings API. Tokens via LEVER_COMPANIES.",
+        },
+        {
+            "name": "ashby",
+            "label": "Ashby job boards",
+            "enabled": settings.enable_source_ashby,
+            "configured": bool(settings.ashby_org_list),
+            "requires_credentials": False,
+            "notes": "Public job board API. Orgs via ASHBY_ORGS.",
+        },
+        {
+            "name": "hn_who_is_hiring",
+            "label": "Hacker News 'Who is hiring'",
+            "enabled": settings.enable_source_hn_hiring,
+            "configured": True,
+            "requires_credentials": False,
+            "notes": "Public hiring announcements — never treated as verified vacancies.",
+        },
+        {
+            "name": "remotive",
+            "label": "Remotive remote jobs",
+            "enabled": settings.enable_source_remotive,
+            "configured": True,
+            "requires_credentials": False,
+            "notes": "Aggregator API; listings verified at fetch time.",
+        },
+        {
+            "name": "arbeitnow",
+            "label": "Arbeitnow job board",
+            "enabled": settings.enable_source_arbeitnow,
+            "configured": True,
+            "requires_credentials": False,
+            "notes": "Aggregator API; listings verified at fetch time.",
+        },
+        {
+            "name": "yc_directory",
+            "label": "Y Combinator directory",
+            "enabled": settings.enable_source_yc_directory,
+            "configured": bool(settings.yc_algolia_app_id and settings.yc_algolia_api_key),
+            "requires_credentials": False,
+            "notes": "Public YC company index (Algolia).",
+        },
+    ]
+
+
+def _update_integration(db: Session, name: str, result: SourceResult | None, state: str, error: str = "", items: int = 0) -> None:
+    row = db.execute(select(IntegrationStatus).where(IntegrationStatus.name == name)).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if row is None:
+        row = IntegrationStatus(name=name, category="source")
+        db.add(row)
+    row.last_attempt_at = now
+    row.state = state
+    row.last_error = error[:2000]
+    row.items_last_run = items
+    if state == "ok":
+        row.last_success_at = now
+    if result:
+        row.notes = (result.note or row.notes or "")[:2000]
+    db.flush()
+
+
+def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> dict[str, Any]:
+    registry = source_registry()
+    totals = {"companies": 0, "jobs": 0, "sources_ok": 0, "sources_failed": 0, "skipped": 0}
+    source_summary: list[dict[str, Any]] = []
+
+    if not settings.enable_live_discovery:
+        run.log_excerpt = "Live discovery disabled via ENABLE_LIVE_DISCOVERY=false"
+        source_summary.append({"source": "all", "skipped": True, "note": "live discovery disabled"})
+        run.source_summary = source_summary
+        return totals
+
+    tasks: list[tuple[str, Callable[[], SourceResult]]] = []
+    if settings.enable_source_greenhouse:
+        for board in settings.greenhouse_board_list[:6]:
+            tasks.append((f"greenhouse:{board}", lambda b=board: fetch_greenhouse(b, limit=25)))
+    if settings.enable_source_lever:
+        for company in settings.lever_company_list[:5]:
+            tasks.append((f"lever:{company}", lambda c=company: fetch_lever(c, limit=25)))
+    if settings.enable_source_ashby:
+        for org in settings.ashby_org_list[:5]:
+            tasks.append((f"ashby:{org}", lambda o=org: fetch_ashby(o, limit=25)))
+    if settings.enable_source_hn_hiring:
+        tasks.append(("hn_who_is_hiring", lambda: fetch_hn_hiring(limit=50)))
+    if settings.enable_source_remotive:
+        tasks.append(("remotive", lambda: fetch_remotive(limit=40, search=search)))
+    if settings.enable_source_arbeitnow:
+        tasks.append(("arbeitnow", lambda: fetch_arbeitnow(limit=40)))
+    if settings.enable_source_yc_directory:
+        tasks.append(("yc_directory", lambda: fetch_yc_directory(limit=50, query=search)))
+
+    seen_company_keys: dict[str, StartupCompany] = {}
+    for name, fn in tasks:
+        try:
+            result = fn()
+        except Exception as exc:  # pragma: no cover
+            logger.exception("source %s crashed", name)
+            result = SourceResult(source=name, ok=False, error=str(exc)[:300])
+        source_summary.append(result.summary())
+        base_name = name.split(":")[0]
+        if result.ok:
+            totals["sources_ok"] += 1
+            _update_integration(db, base_name, result, "ok", items=len(result.jobs) + len(result.companies))
+        elif result.skipped:
+            totals["skipped"] += 1
+            _update_integration(db, base_name, result, "not_configured", result.note)
+        else:
+            totals["sources_failed"] += 1
+            _update_integration(db, base_name, result, "error", result.error)
+
+        for company_data in result.companies:
+            try:
+                company, created = upsert_startup(db, company_data)
+                seen_company_keys[company_data.name.lower()] = company
+                totals["companies"] += int(created)
+            except Exception as exc:
+                logger.warning("company upsert failed for %s: %s", company_data.name, exc)
+
+        for job_data in result.jobs:
+            try:
+                startup = seen_company_keys.get(job_data.company_name.lower())
+                if startup is None:
+                    startup, _ = upsert_startup(
+                        db,
+                        DiscoveredCompany(
+                            name=job_data.company_name,
+                            website=job_data.company_website,
+                            logo_url=job_data.company_logo,
+                            source=job_data.source,
+                            source_url=job_data.source_url,
+                            ats_type=job_data.company_ats_type,
+                            ats_token=job_data.company_ats_token,
+                            verified=job_data.status == "verified_active",
+                        ),
+                    )
+                    seen_company_keys[job_data.company_name.lower()] = startup
+                _, created_job = upsert_job(db, job_data, startup)
+                totals["jobs"] += int(created_job)
+            except Exception as exc:
+                logger.warning("job upsert failed for %s: %s", job_data.title, exc)
+        db.commit()
+
+    run.source_summary = source_summary
+    db.flush()
+    return totals
+
+
+def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_RESEARCH_PER_RUN) -> dict[str, Any]:
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=settings.startup_cache_hours)
+    stmt = (
+        select(StartupCompany)
+        .where(
+            StartupCompany.is_active.is_(True),
+            (StartupCompany.last_researched_at.is_(None)) | (StartupCompany.last_researched_at < cutoff),
+        )
+        .order_by(StartupCompany.last_researched_at.asc().nullsfirst())
+        .limit(limit)
+    )
+    companies = list(db.execute(stmt).scalars())
+    stats = {"researched": 0, "failed": 0, "jobs_from_ats": 0, "founders": 0}
+    for company in companies:
+        try:
+            outcome = research_startup(db, company)
+            if outcome.get("ok"):
+                stats["researched"] += 1
+            else:
+                stats["failed"] += 1
+            if company.ats_type and company.ats_token:
+                job_outcome = fetch_company_jobs(db, company)
+                stats["jobs_from_ats"] += job_outcome.get("created", 0)
+        except Exception as exc:
+            logger.exception("research failed for %s", company.name)
+            stats["failed"] += 1
+        db.commit()
+
+    # Founders for the highest-signal companies lacking them.
+    founder_stmt = (
+        select(StartupCompany)
+        .where(StartupCompany.website != "", StartupCompany.is_active.is_(True))
+        .order_by(StartupCompany.last_researched_at.desc().nullslast())
+        .limit(60)
+    )
+    candidates = [c for c in db.execute(founder_stmt).scalars() if not c.founders][:MAX_FOUNDERS_PER_RUN]
+    for company in candidates:
+        try:
+            outcome = discover_founders(db, company)
+            if outcome.get("ok"):
+                stats["founders"] += outcome.get("founders", 0)
+        except Exception:
+            logger.exception("founder discovery failed for %s", company.name)
+        db.commit()
+    return stats
+
+
+def match_and_draft_for_users(db: Session, run: DiscoveryRun) -> dict[str, Any]:
+    users = list(db.execute(select(User).where(User.is_active.is_(True))).scalars())
+    stats = {"users": 0, "startup_matches": 0, "job_matches": 0, "drafts": 0, "notified": 0}
+    for user in users:
+        if user.profile is None or not user.profile.skills:
+            continue
+        stats["users"] += 1
+        try:
+            outcome = recalculate_for_user(db, user)
+            stats["startup_matches"] += outcome.get("startup_matches", 0)
+            stats["job_matches"] += outcome.get("job_matches", 0)
+            stats["notified"] += outcome.get("notified", 0)
+        except Exception:
+            logger.exception("matching failed for user %s", user.id)
+            db.rollback()
+            continue
+
+        prefs = user.settings
+        if prefs and prefs.auto_generate_emails:
+            try:
+                from app.models import CandidateStartupMatch, EmailDraft
+
+                threshold = prefs.auto_generate_min_score or 70
+                rows = list(
+                    db.execute(
+                        select(CandidateStartupMatch)
+                        .where(
+                            CandidateStartupMatch.user_id == user.id,
+                            CandidateStartupMatch.score >= threshold,
+                            CandidateStartupMatch.status == "new",
+                        )
+                        .order_by(CandidateStartupMatch.score.desc())
+                        .limit(MAX_AUTO_EMAILS_PER_USER)
+                    ).scalars()
+                )
+                for match in rows:
+                    already = db.execute(
+                        select(EmailDraft.id).where(
+                            EmailDraft.user_id == user.id,
+                            EmailDraft.startup_id == match.startup_id,
+                            EmailDraft.status.in_(("pending_approval", "approved", "sent")),
+                        )
+                    ).first()
+                    if already:
+                        continue
+                    try:
+                        draft = generate_email(db, user, match.startup_id)
+                        stats["drafts"] += 1
+                        push_notifications(
+                            db,
+                            user,
+                            [
+                                {
+                                    "type": "email_ready",
+                                    "title": f"Draft ready for {draft.company_name}",
+                                    "body": draft.subject,
+                                    "link": f"/email-studio/{draft.id}",
+                                    "meta": {"draft_id": draft.id},
+                                }
+                            ],
+                        )
+                    except ValueError:
+                        continue
+            except Exception:
+                logger.exception("auto draft failed for user %s", user.id)
+        db.commit()
+    return stats
+
+
+def _execute(db: Session, run: DiscoveryRun, research_limit: int) -> DiscoveryRun:
+    started = time.time()
+    run.status = "running"
+    run.started_at = datetime.now(timezone.utc)
+    db.commit()
+    triggered_by = run.triggered_by
+    user_id = run.user_id
+
+    stats: dict[str, Any] = {}
+    try:
+        search = ""
+        if user_id:
+            user = db.get(User, user_id)
+            if user and user.profile and user.profile.preferred_roles:
+                search = user.profile.preferred_roles[0]
+        stats["collection"] = collect_from_sources(db, run, search=search)
+        stats["research"] = research_pending_companies(db, run, limit=research_limit)
+        stats["matching"] = match_and_draft_for_users(db, run)
+        run.status = "completed"
+    except Exception as exc:
+        logger.exception("discovery run failed")
+        run.status = "failed"
+        run.errors = [str(exc)[:500]]
+    finally:
+        run.finished_at = datetime.now(timezone.utc)
+        run.duration_seconds = int(time.time() - started)
+        run.stats = stats
+        run.log_excerpt = (
+            f"trigger={triggered_by} duration={run.duration_seconds}s "
+            f"companies_new={stats.get('collection', {}).get('companies', 0)} "
+            f"jobs_new={stats.get('collection', {}).get('jobs', 0)} "
+            f"matches={stats.get('matching', {}).get('startup_matches', 0)}"
+        )[:4000]
+        db.commit()
+    return run
+
+
+def run_discovery(
+    db: Session,
+    triggered_by: str = "scheduler",
+    user_id: str | None = None,
+    research_limit: int = MAX_RESEARCH_PER_RUN,
+) -> DiscoveryRun:
+    """Synchronous full run (used by tests, CLI and Celery)."""
+    run = DiscoveryRun(
+        run_type="daily" if triggered_by == "scheduler" else "manual",
+        status="queued",
+        triggered_by=triggered_by,
+        user_id=user_id,
+        started_at=datetime.now(timezone.utc),
+        stats={},
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return _execute(db, run, research_limit)
+
+
+def queue_discovery(
+    db: Session,
+    triggered_by: str = "manual",
+    user_id: str | None = None,
+    research_limit: int = MAX_RESEARCH_PER_RUN,
+) -> DiscoveryRun:
+    """Create the run row immediately, then process it off the request thread."""
+    run = DiscoveryRun(
+        run_type="daily" if triggered_by == "scheduler" else "manual",
+        status="queued",
+        triggered_by=triggered_by,
+        user_id=user_id,
+        started_at=datetime.now(timezone.utc),
+        stats={},
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    _dispatch(run.id, research_limit)
+    return run
+
+
+def _broker_reachable() -> bool:
+    """Fast TCP probe so an unavailable Redis never blocks an HTTP request."""
+    import socket
+    from urllib.parse import urlparse
+
+    try:
+        parsed = urlparse(settings.broker_url)
+    except Exception:
+        return False
+    if parsed.scheme not in {"redis", "rediss"}:
+        return True
+    host = parsed.hostname or "localhost"
+    port = parsed.port or 6379
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def _dispatch(run_id: str, research_limit: int) -> None:
+    if _broker_reachable():
+        try:
+            from app.workers.tasks import run_discovery_task
+
+            run_discovery_task.delay(run_id, research_limit)
+            logger.info("discovery run %s queued on Celery", run_id)
+            return
+        except Exception as exc:
+            logger.info("Celery unavailable (%s); using a background thread", str(exc)[:120])
+    else:
+        logger.info("Redis broker unreachable; running discovery in a background thread")
+    import threading
+
+    threading.Thread(target=execute_run_in_thread, args=(run_id, research_limit), daemon=True).start()
+
+
+def execute_run_in_thread(run_id: str, research_limit: int = MAX_RESEARCH_PER_RUN) -> None:
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        run = db.get(DiscoveryRun, run_id)
+        if run is None or run.status not in {"queued", "running"}:
+            return
+        _execute(db, run, research_limit)
+    except Exception:
+        logger.exception("background discovery run %s failed", run_id)
+        db.rollback()
+    finally:
+        db.close()
+
+
+def latest_run(db: Session) -> DiscoveryRun | None:
+    return db.execute(select(DiscoveryRun).order_by(DiscoveryRun.started_at.desc()).limit(1)).scalar_one_or_none()
