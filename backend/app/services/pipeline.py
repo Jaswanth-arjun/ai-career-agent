@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -21,10 +21,14 @@ from app.services.discovery.base import DiscoveredCompany, SourceResult, upsert_
 from app.services.discovery.sources import (
     fetch_arbeitnow,
     fetch_ashby,
+    fetch_github_discovery,
     fetch_greenhouse,
     fetch_hn_hiring,
     fetch_lever,
+    fetch_product_hunt,
     fetch_remotive,
+    fetch_search_api,
+    fetch_techcrunch,
     fetch_yc_directory,
 )
 from app.services.emails import generate_email
@@ -32,6 +36,7 @@ from app.services.founders import discover_founders
 from app.services.matching import recalculate_for_user
 from app.services.notifications import push_notifications
 from app.services.research import fetch_company_jobs, research_startup
+from app.services.status import refresh_hiring_status
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,38 @@ def source_registry() -> list[dict[str, Any]]:
             "configured": True,
             "requires_credentials": False,
             "notes": "Public hiring announcements — never treated as verified vacancies.",
+        },
+        {
+            "name": "product_hunt",
+            "label": "Product Hunt",
+            "enabled": settings.enable_source_product_hunt,
+            "configured": True,
+            "requires_credentials": False,
+            "notes": "Public Atom feed by default; set PRODUCT_HUNT_TOKEN for the official GraphQL API.",
+        },
+        {
+            "name": "techcrunch",
+            "label": "TechCrunch RSS",
+            "enabled": settings.enable_source_techcrunch,
+            "configured": True,
+            "requires_credentials": False,
+            "notes": "Funding and launch signals only; never evidence of hiring.",
+        },
+        {
+            "name": "github",
+            "label": "GitHub public search",
+            "enabled": settings.enable_source_github,
+            "configured": True,
+            "requires_credentials": False,
+            "notes": "Discovers organizations publishing startup-related code; optional GITHUB_API_TOKEN raises rate limits.",
+        },
+        {
+            "name": "search_api",
+            "label": "Brave Search API",
+            "enabled": settings.enable_source_search_api,
+            "configured": bool(settings.brave_search_api_key),
+            "requires_credentials": True,
+            "notes": "Set BRAVE_SEARCH_API_KEY to enable. Reports 'not configured' without it.",
         },
         {
             "name": "remotive",
@@ -119,8 +156,19 @@ def _update_integration(db: Session, name: str, result: SourceResult | None, sta
 
 
 def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> dict[str, Any]:
-    registry = source_registry()
-    totals = {"companies": 0, "jobs": 0, "sources_ok": 0, "sources_failed": 0, "skipped": 0}
+    totals: dict[str, Any] = {
+        "sources_checked": 0,
+        "sources_ok": 0,
+        "sources_failed": 0,
+        "sources_skipped": 0,
+        "companies_discovered": 0,
+        "companies_created": 0,
+        "companies_updated": 0,
+        "jobs_discovered": 0,
+        "jobs_created": 0,
+        "jobs_updated": 0,
+        "errors": [],
+    }
     source_summary: list[dict[str, Any]] = []
 
     if not settings.enable_live_discovery:
@@ -141,15 +189,25 @@ def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> di
             tasks.append((f"ashby:{org}", lambda o=org: fetch_ashby(o, limit=25)))
     if settings.enable_source_hn_hiring:
         tasks.append(("hn_who_is_hiring", lambda: fetch_hn_hiring(limit=50)))
+    if settings.enable_source_product_hunt:
+        tasks.append(("product_hunt", lambda: fetch_product_hunt(limit=30)))
+    if settings.enable_source_techcrunch:
+        tasks.append(("techcrunch", lambda: fetch_techcrunch(limit=20)))
+    if settings.enable_source_github:
+        tasks.append(("github", lambda: fetch_github_discovery(limit=20)))
     if settings.enable_source_remotive:
         tasks.append(("remotive", lambda: fetch_remotive(limit=40, search=search)))
     if settings.enable_source_arbeitnow:
         tasks.append(("arbeitnow", lambda: fetch_arbeitnow(limit=40)))
+    if settings.enable_source_search_api:
+        tasks.append(("search_api", lambda: fetch_search_api(limit=15)))
     if settings.enable_source_yc_directory:
         tasks.append(("yc_directory", lambda: fetch_yc_directory(limit=50, query=search)))
 
     seen_company_keys: dict[str, StartupCompany] = {}
+    touched: dict[str, StartupCompany] = {}
     for name, fn in tasks:
+        totals["sources_checked"] += 1
         try:
             result = fn()
         except Exception as exc:  # pragma: no cover
@@ -161,21 +219,26 @@ def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> di
             totals["sources_ok"] += 1
             _update_integration(db, base_name, result, "ok", items=len(result.jobs) + len(result.companies))
         elif result.skipped:
-            totals["skipped"] += 1
+            totals["sources_skipped"] += 1
             _update_integration(db, base_name, result, "not_configured", result.note)
         else:
             totals["sources_failed"] += 1
+            totals["errors"].append(f"{name}: {result.error[:240]}")
             _update_integration(db, base_name, result, "error", result.error)
 
         for company_data in result.companies:
+            totals["companies_discovered"] += 1
             try:
                 company, created = upsert_startup(db, company_data)
                 seen_company_keys[company_data.name.lower()] = company
-                totals["companies"] += int(created)
+                touched[company.id] = company
+                totals["companies_created" if created else "companies_updated"] += 1
             except Exception as exc:
                 logger.warning("company upsert failed for %s: %s", company_data.name, exc)
+                totals["errors"].append(f"company {company_data.name}: {str(exc)[:160]}")
 
         for job_data in result.jobs:
+            totals["jobs_discovered"] += 1
             try:
                 startup = seen_company_keys.get(job_data.company_name.lower())
                 if startup is None:
@@ -190,15 +253,32 @@ def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> di
                             ats_type=job_data.company_ats_type,
                             ats_token=job_data.company_ats_token,
                             verified=job_data.status == "verified_active",
+                            verification_status="verified_live" if job_data.status == "verified_active" else "unverified",
                         ),
                     )
                     seen_company_keys[job_data.company_name.lower()] = startup
                 _, created_job = upsert_job(db, job_data, startup)
-                totals["jobs"] += int(created_job)
+                touched[startup.id] = startup
+                totals["jobs_created" if created_job else "jobs_updated"] += 1
             except Exception as exc:
                 logger.warning("job upsert failed for %s: %s", job_data.title, exc)
+                totals["errors"].append(f"job {job_data.title}: {str(exc)[:160]}")
         db.commit()
 
+    for company in touched.values():
+        refresh_hiring_status(db, company)
+    db.flush()
+
+    run.sources_checked = totals["sources_checked"]
+    run.sources_failed = totals["sources_failed"]
+    run.sources_skipped = totals["sources_skipped"]
+    run.companies_discovered = totals["companies_discovered"]
+    run.companies_created = totals["companies_created"]
+    run.companies_updated = totals["companies_updated"]
+    run.jobs_discovered = totals["jobs_discovered"]
+    run.jobs_created = totals["jobs_created"]
+    run.jobs_updated = totals["jobs_updated"]
+    run.errors = totals["errors"][:50]
     run.source_summary = source_summary
     db.flush()
     return totals
@@ -212,7 +292,10 @@ def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_
             StartupCompany.is_active.is_(True),
             (StartupCompany.last_researched_at.is_(None)) | (StartupCompany.last_researched_at < cutoff),
         )
-        .order_by(StartupCompany.last_researched_at.asc().nullsfirst())
+        .order_by(
+            case((StartupCompany.website != "", 0), else_=1),
+            StartupCompany.last_researched_at.asc().nullsfirst(),
+        )
         .limit(limit)
     )
     companies = list(db.execute(stmt).scalars())
@@ -320,7 +403,7 @@ def match_and_draft_for_users(db: Session, run: DiscoveryRun) -> dict[str, Any]:
     return stats
 
 
-def _execute(db: Session, run: DiscoveryRun, research_limit: int) -> DiscoveryRun:
+def _execute(db: Session, run: DiscoveryRun, research_limit: int, search_override: str = "") -> DiscoveryRun:
     started = time.time()
     run.status = "running"
     run.started_at = datetime.now(timezone.utc)
@@ -330,14 +413,18 @@ def _execute(db: Session, run: DiscoveryRun, research_limit: int) -> DiscoveryRu
 
     stats: dict[str, Any] = {}
     try:
-        search = ""
-        if user_id:
+        search = search_override
+        if not search and user_id:
             user = db.get(User, user_id)
             if user and user.profile and user.profile.preferred_roles:
                 search = user.profile.preferred_roles[0]
         stats["collection"] = collect_from_sources(db, run, search=search)
-        stats["research"] = research_pending_companies(db, run, limit=research_limit)
-        stats["matching"] = match_and_draft_for_users(db, run)
+        if settings.enable_live_discovery:
+            stats["research"] = research_pending_companies(db, run, limit=research_limit)
+            stats["matching"] = match_and_draft_for_users(db, run)
+        else:
+            stats["research"] = {"skipped": True, "reason": "live discovery disabled"}
+            stats["matching"] = {"skipped": True, "reason": "live discovery disabled"}
         run.status = "completed"
     except Exception as exc:
         logger.exception("discovery run failed")
@@ -349,8 +436,10 @@ def _execute(db: Session, run: DiscoveryRun, research_limit: int) -> DiscoveryRu
         run.stats = stats
         run.log_excerpt = (
             f"trigger={triggered_by} duration={run.duration_seconds}s "
-            f"companies_new={stats.get('collection', {}).get('companies', 0)} "
-            f"jobs_new={stats.get('collection', {}).get('jobs', 0)} "
+            f"sources={stats.get('collection', {}).get('sources_checked', 0)} "
+            f"companies_new={stats.get('collection', {}).get('companies_created', 0)} "
+            f"companies_updated={stats.get('collection', {}).get('companies_updated', 0)} "
+            f"jobs_new={stats.get('collection', {}).get('jobs_created', 0)} "
             f"matches={stats.get('matching', {}).get('startup_matches', 0)}"
         )[:4000]
         db.commit()
@@ -362,6 +451,7 @@ def run_discovery(
     triggered_by: str = "scheduler",
     user_id: str | None = None,
     research_limit: int = MAX_RESEARCH_PER_RUN,
+    search: str = "",
 ) -> DiscoveryRun:
     """Synchronous full run (used by tests, CLI and Celery)."""
     run = DiscoveryRun(
@@ -375,7 +465,7 @@ def run_discovery(
     db.add(run)
     db.commit()
     db.refresh(run)
-    return _execute(db, run, research_limit)
+    return _execute(db, run, research_limit, search_override=search)
 
 
 def queue_discovery(

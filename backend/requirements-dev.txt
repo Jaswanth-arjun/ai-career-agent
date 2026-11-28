@@ -1,0 +1,4 @@
+-r requirements.txt
+# Windows-only: required by Celery's filesystem broker used in the worker/Beat
+# verification scripts. Not needed on Linux/macOS or with Redis.
+pywin32==312; sys_platform == "win32"

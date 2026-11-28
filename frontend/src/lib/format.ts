@@ -74,6 +74,26 @@ export function prettyStatus(status: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+export const HIRING_STATUS_LABELS: Record<string, string> = {
+  ACTIVE_JOB_FOUND: "Verified opening",
+  HIRING_SIGNAL_FOUND: "Hiring signal",
+  NO_PUBLIC_OPENING_FOUND: "No public opening",
+  VERIFICATION_REQUIRED: "Verification required",
+};
+
+export function hiringTone(status: string): string {
+  switch (status) {
+    case "ACTIVE_JOB_FOUND":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "HIRING_SIGNAL_FOUND":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+    case "NO_PUBLIC_OPENING_FOUND":
+      return "border-slate-500/30 bg-slate-500/10 text-slate-300";
+    default:
+      return "border-brand-500/30 bg-brand-500/10 text-brand-300";
+  }
+}
+
 export function splitList(value: string): string[] {
   return value
     .split(",")

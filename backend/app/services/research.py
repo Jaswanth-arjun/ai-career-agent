@@ -3,23 +3,31 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import StartupCompany, StartupSource, StartupTechnology
+from app.models import Job, StartupCompany, StartupSource, StartupTechnology
 from app.services.ai.guard import sanitize_external
 from app.services.ai.prompts import STARTUP_SCHEMA, STARTUP_SYSTEM, startup_prompt
 from app.services.ai.provider import embed_text, get_provider
-from app.services.discovery.base import tech_stack_from_text, upsert_job, upsert_startup
+from app.services.discovery.base import (
+    VERIFICATION_RANK,
+    DiscoveredCompany,
+    tech_stack_from_text,
+    upsert_job,
+    upsert_startup,
+)
 from app.services.discovery.sources import (
     fetch_ashby,
     fetch_greenhouse,
     fetch_lever,
     research_website,
 )
+from app.services.status import refresh_hiring_status
 from app.services.text import content_hash, domain_from_url, slugify
 
 logger = logging.getLogger(__name__)
@@ -31,6 +39,62 @@ ATS_PATTERNS = [
     ("ashby", re.compile(r"jobs\.ashbyhq\.com/([a-z0-9\-_]+)", re.I)),
     ("workable", re.compile(r"apply\.workable\.com/([a-z0-9\-_]+)", re.I)),
 ]
+
+ATS_HOSTS = (
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "workable.com",
+    "linkedin.com",
+    "github.com",
+    "twitter.com",
+    "x.com",
+    "facebook.com",
+    "instagram.com",
+    "youtube.com",
+    "medium.com",
+    "crunchbase.com",
+    "wellfound.com",
+    "angel.co",
+    "glassdoor.com",
+    "indeed.com",
+    "producthunt.com",
+    "techcrunch.com",
+    "ycombinator.com",
+    "google.com",
+    "apple.com",
+    "microsoft.com",
+    "amazonaws.com",
+    "cloudflare.com",
+    "gravatar.com",
+)
+
+ATS_BOARD_URL = {
+    "greenhouse": "https://boards.greenhouse.io/{token}",
+    "lever": "https://jobs.lever.co/{token}",
+    "ashby": "https://jobs.ashbyhq.com/{token}",
+    "workable": "https://apply.workable.com/{token}",
+}
+
+
+def _is_ats_domain(domain: str) -> bool:
+    return any(domain == host or domain.endswith("." + host) for host in ATS_HOSTS)
+
+
+def _company_website_from_links(links: list[str], current_domain: str = "") -> str:
+    """Pick the most-linked external company domain from an ATS/product page."""
+    counts: Counter[str] = Counter()
+    for link in links or []:
+        domain = domain_from_url(link)
+        if not domain or _is_ats_domain(domain) or domain == current_domain:
+            continue
+        if "." not in domain or domain.replace(".", "").isdigit():
+            continue
+        counts[domain] += 1
+    if not counts:
+        return ""
+    domain, _ = counts.most_common(1)[0]
+    return f"https://{domain}"
 
 
 def detect_ats(text: str) -> tuple[str, str]:
@@ -97,6 +161,13 @@ def heuristic_startup_research(company: StartupCompany, page_text: str, title: s
     }
 
 
+def _ats_board_url(company: StartupCompany) -> str:
+    template = ATS_BOARD_URL.get(company.ats_type or "")
+    if template and company.ats_token:
+        return template.format(token=company.ats_token)
+    return ""
+
+
 def research_startup(db: Session, company: StartupCompany, force: bool = False) -> dict:
     """Enrich a company from its own public website. Cached by content hash."""
     now = datetime.now(timezone.utc)
@@ -106,6 +177,20 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
             return {"cached": True, "company_id": company.id, "age_hours": round(age.total_seconds() / 3600, 1)}
 
     url = company.website
+    # ATS board URLs are not company websites. Resolve the actual company site
+    # from the board page's outbound links before researching it.
+    if not url or _is_ats_domain(domain_from_url(url)):
+        board_url = _ats_board_url(company)
+        if board_url:
+            board_page = research_website(board_url)
+            if board_page.get("ok"):
+                inferred = _company_website_from_links(board_page.get("links", []), domain_from_url(board_url))
+                if inferred:
+                    url = inferred
+                    company.website = inferred
+                    company.domain = domain_from_url(inferred)
+                elif not url:
+                    url = board_url
     if not url and company.source_urls:
         for candidate in company.source_urls:
             if candidate and "ycombinator.com/companies" not in candidate and "news.ycombinator.com" not in candidate:
@@ -114,6 +199,7 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
     if not url:
         company.last_researched_at = now
         company.verification_notes = "No company website available; research limited to discovery metadata."
+        refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
         db.flush()
         return {"ok": False, "reason": "no website", "company_id": company.id}
 
@@ -122,8 +208,29 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
         company.research_attempts = (company.research_attempts or 0) + 1
         company.last_researched_at = now
         company.verification_notes = f"Website unreachable: {page.get('error', '')[:200]}"
+        refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
         db.flush()
         return {"ok": False, "reason": page.get("error"), "company_id": company.id}
+
+    page_domain = page.get("domain") or domain_from_url(page.get("url", url))
+    page_is_ats = _is_ats_domain(page_domain)
+    if page_is_ats:
+        inferred = _company_website_from_links(page.get("links", []), page_domain)
+        if inferred:
+            inferred_page = research_website(inferred)
+            if inferred_page.get("ok"):
+                page = inferred_page
+                page_domain = page.get("domain") or domain_from_url(inferred_page.get("url", inferred))
+                page_is_ats = _is_ats_domain(page_domain)
+                url = inferred
+
+    company.website_verified = bool(page.get("ok") and not page_is_ats and page_domain)
+    if page.get("url") and (not company.website or _is_ats_domain(domain_from_url(company.website))):
+        company.website = page["url"][:600]
+        company.domain = page_domain[:240]
+    if not company.website and page.get("url"):
+        company.website = page["url"][:600]
+        company.domain = page_domain[:240]
 
     text = sanitize_external(page["text"], 10000)
     heuristic = heuristic_startup_research(company, text, page.get("title", ""))
@@ -188,15 +295,37 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
     if not company.logo_url:
         company.logo_url = f"https://www.google.com/s2/favicons?domain={company.domain}&sz=128" if company.domain else ""
 
-    company.verification_status = "verified_live" if result.is_llm else "verified_public_page"
-    company.verification_notes = (
-        "Enriched from the company's public homepage."
-        + (" Structured extraction by LLM." if result.is_llm else " Structured extraction by deterministic rules.")
+    proposed_status = (
+        "verified_live"
+        if company.website_verified
+        else "verified_source"
+        if page_is_ats
+        else "verified_public_page"
     )
+    if VERIFICATION_RANK.get(proposed_status, 0) > VERIFICATION_RANK.get(
+        company.verification_status or "unverified", 0
+    ):
+        company.verification_status = proposed_status
+    notes = ["Enriched from the company's public homepage."]
+    if company.website_verified:
+        notes.append("Company website fetched successfully.")
+    elif page_is_ats:
+        notes.append("Only an official job board was reachable; company website not independently validated.")
+    notes.append("Structured extraction by LLM." if result.is_llm else "Structured extraction by deterministic rules.")
+    company.verification_notes = " ".join(notes)[:2000]
     company.last_researched_at = now
     company.research_attempts = (company.research_attempts or 0) + 1
     company.content_hash = content_hash(company.name, company.description, company.product, " ".join(techs))
     company.raw_data = {"research": data, "page_title": page.get("title"), "text_hash": page.get("text_hash")}
+
+    # ATS-backed companies are checked by fetch_company_jobs. Otherwise record
+    # that we looked at the homepage/careers link and found no parsable vacancy.
+    if company.ats_type and company.ats_token:
+        refresh_hiring_status(db, company)
+    elif company.careers_url:
+        refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
+    else:
+        refresh_hiring_status(db, company, checked=True, unparsed_careers=False)
 
     _sync_technology_rows(db, company, techs, page.get("url", url))
     _record_source(db, company, "website", page.get("url", url), page.get("title", ""), text)
@@ -271,9 +400,13 @@ def fetch_company_jobs(db: Session, company: StartupCompany, limit: int = 30) ->
     elif ats == "ashby":
         result = fetch_ashby(token, limit=limit)
     else:
+        refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
+        db.flush()
         return {"ok": False, "reason": f"unsupported ATS '{ats}'", "created": 0}
 
     if not result.ok:
+        refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
+        db.flush()
         return {"ok": False, "reason": result.error, "created": 0}
 
     created = updated = 0
@@ -282,12 +415,37 @@ def fetch_company_jobs(db: Session, company: StartupCompany, limit: int = 30) ->
         _, is_new = upsert_job(db, job, company)
         created += int(is_new)
         updated += int(not is_new)
+
+    # Anything previously active on this board but missing from the current
+    # response is no longer a verified vacancy.
+    returned_ids = {j.external_id for j in result.jobs}
+    stale_stmt = select(Job).where(
+        Job.startup_id == company.id,
+        Job.source == ats,
+        Job.is_active.is_(True),
+        Job.status == "verified_active",
+    )
+    if returned_ids:
+        stale_stmt = stale_stmt.where(Job.external_id.notin_(returned_ids))
+    stale = list(db.execute(stale_stmt).scalars())
+    for job in stale:
+        job.is_active = False
+        job.status = "historical"
+
     if result.jobs:
         company.last_researched_at = datetime.now(timezone.utc)
         if not company.careers_url and result.companies:
             company.careers_url = result.companies[0].careers_url
+    refresh_hiring_status(db, company, checked=True)
     db.flush()
-    return {"ok": True, "created": created, "updated": updated, "source": result.source}
+    return {
+        "ok": True,
+        "created": created,
+        "updated": updated,
+        "closed": len(stale),
+        "source": result.source,
+        "hiring_status": company.hiring_status,
+    }
 
 
 def find_or_create_company_from_name(db: Session, name: str, website: str = "", source: str = "manual", source_url: str = ""):

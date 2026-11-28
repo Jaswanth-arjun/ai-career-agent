@@ -98,12 +98,28 @@ class Settings(BaseSettings):
     enable_source_remotive: bool = True
     enable_source_arbeitnow: bool = True
     enable_source_yc_directory: bool = False
+    # Product Hunt: public Atom feed works without a token. A developer token
+    # enables the official GraphQL API instead.
+    enable_source_product_hunt: bool = True
+    product_hunt_token: str = ""
+    product_hunt_feed_url: str = "https://www.producthunt.com/feed"
+    # TechCrunch RSS is used only for funding/launch signals, never as proof of hiring.
+    enable_source_techcrunch: bool = True
+    techcrunch_feed_url: str = "https://techcrunch.com/feed/"
+    # GitHub public search discovers organizations that publish startup projects.
+    enable_source_github: bool = True
+    github_discovery_query: str = "topic:startup stars:>=50"
+    # Brave Search API is opt-in; without a key the source reports "not configured".
+    enable_source_search_api: bool = True
+    brave_search_api_key: str = ""
+    search_api_query: str = "AI startup careers software engineering intern"
     # YC directory public Algolia index (published in ycombinator.com front-end).
     # Algolia keys rotate; set a current key and enable the source to use it.
     yc_algolia_app_id: str = "45BWZJ1SGC"
     yc_algolia_api_key: str = ""
     yc_algolia_index: str = "YCCompany_production"
     startup_cache_hours: int = 18
+    job_recheck_hours: int = 12
 
     # ---------- Matching ----------
     match_weights_job: str = "skills=0.25,projects=0.20,experience=0.20,role=0.15,semantic=0.10,location=0.10"

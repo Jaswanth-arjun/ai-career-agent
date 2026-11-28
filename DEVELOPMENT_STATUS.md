@@ -14,7 +14,7 @@ discovery → matching → dashboard in a real browser.
 | Backend API (79 routes) | ✅ complete |
 | Database models (29 tables) | ✅ complete |
 | Alembic migration | ✅ applies cleanly; `alembic check` reports no drift |
-| Backend tests | ✅ 77 passed |
+| Backend tests | ✅ 95 passed |
 | Frontend build | ✅ TypeScript + Vite production build |
 | Local smoke test | ✅ registration, onboarding, GitHub, discovery, matches |
 | Docker Compose | ⚠️ authored, not executed (no Docker daemon in sandbox) |
@@ -30,7 +30,7 @@ discovery → matching → dashboard in a real browser.
 
 ```
 $ cd backend && python -m pytest -q
-77 passed
+95 passed
 ```
 
 Coverage highlights:
@@ -98,38 +98,59 @@ Pages implemented:
 Dark mode is the default with a light-mode toggle; loading skeletons, empty and
 error states, and toasts are used throughout.
 
-### Live smoke test (SQLite, live public APIs)
+### Live pipeline verification (SQLite, real public APIs)
 
 - Registered a fresh account and completed onboarding.
 - Connected the public GitHub account `Jaswanth-arjun`; 39 skills were inferred
-  from repository languages/dependencies and marked verified.
-- Ran discovery; the run completed in 280 s and collected **85 companies / 275
-  jobs** from Greenhouse, Lever, Ashby, HN and aggregators. Failed board tokens
-  were reported explicitly (7 sources failed).
-- Matching produced **73 startup fits and 203 job matches**; 1 notification and
-  1 auto-generated draft were created.
-- Dashboard, Startups, Matches, Jobs, Profile and Settings pages rendered live
-  data with no console errors.
-- Opened a startup detail page that previously returned 500 — fixed (see below).
-- Added a publicly-listed test contact to one startup, generated an LLM draft,
-  verified the recipient gate, then approved it in the UI. `Send via Gmail`
-  appeared only after approval; nothing was sent.
+  and marked verified.
+- Ran a real 18-source discovery job `c827edff-0a03-4e7f-a8d3-c0324d8741f2`
+  (249 s): 166 companies discovered, **104 created**, 62 updated; 249 jobs,
+  11 created, 238 updated; 159 startup matches and 228 job matches.
+- Ran a second identical job `ac077b34-02d5-43c5-8be1-f9fb6ea0c52e` (305 s):
+  only **2 companies created** and **0 jobs created**, with 164 companies and
+  249 jobs updated. This is direct duplicate-prevention evidence.
+- Research/founder passes validated 10+ websites and discovered **43 founders**
+  with per-person source URLs. **0 public emails** were found, so no recipient
+  was invented.
+- Database state: 169 companies — 55 `ACTIVE_JOB_FOUND`, 16
+  `HIRING_SIGNAL_FOUND`, 16 `NO_PUBLIC_OPENING_FOUND`, 82
+  `VERIFICATION_REQUIRED`.
+- Generated five founder-outreach drafts for Airfordable, &AI, AI Insurance,
+  AICE and Ailit. Each cites the company's actual product and real GitHub
+  projects; all remain `draft` with an empty recipient because no public email
+  exists.
+- Started a real Celery worker and Beat over a filesystem broker. Beat fired
+  every 10 s; the worker executed **5 scheduled discovery runs**, then after
+  stopping and restarting both processes, **6 more**, all persisted with
+  received/succeeded logs.
 
-### Bugs found and fixed during the live smoke test
+See `CORE_FEATURE_AUDIT.md`, `SOURCE_INTEGRATION_STATUS.md` and
+`TEST_REPORT.md` for the full evidence.
 
-1. **Startup detail 500** — job matches were serialised with the startup-match
-   serialiser. Now uses `job_match_out`; covered by a regression test.
-2. **108 s Celery stall** — `queue_discovery` waited through Redis retries before
-   falling back to a thread. Added a 0.4 s TCP broker probe, so the API returns
-   immediately and falls back cleanly.
-3. **Timezone drift** — SQLite returns naive datetimes; the API emitted them
-   without an offset, so browsers in IST showed “6h ago” for fresh data.
-   Normalised through `app/core/timeutils.py` across serialisers and routes.
-4. **Malformed HN company names** — prose questions beginning with a capital and
-   containing a pipe were accepted as company names. Added a plausibility filter
-   and purged the bad records from the local dev database.
-5. **GitHub skills lacked provenance** — GitHub-derived skills did not add
-   `github` to `profile.data_sources`. Fixed in `detect_skills_from_github`.
+### Bugs found and fixed during live verification
+
+1. **Atom/RSS content rejected** — the text fetcher only allowed HTML/text, so
+   Product Hunt and TechCrunch failed. Fixed; both connectors now parse.
+2. **Research starvation** — no-website Product Hunt entries consumed the
+   research queue. Queue now prioritises companies with websites.
+3. **Lost first source URL** — newly created companies recorded no
+   `StartupSource` row. Flush before source insertion fixed it.
+4. **ATS board treated as company website** — research now resolves the real
+   company domain from job-board links.
+5. **Stale jobs stayed active** — ATS fetches now close postings missing from
+   the current board response.
+6. **Founder hallucination/misattribution risk** — names must appear verbatim
+   in fetched text; emails must co-occur with the person.
+7. **Founder relationship staleness** — new founders are appended to the
+   startup collection.
+8. **Startup detail 500** — job matches used the startup-match serialiser; fixed
+   with a regression test.
+9. **108 s Celery stall** — added a 0.4 s broker probe before dispatch.
+10. **Timezone drift** — SQLite-naive timestamps are normalised to UTC ISO.
+11. **Malformed HN company names** — prose questions were accepted as company
+    names. Added a plausibility filter and purged the bad local records.
+12. **GitHub skills lacked provenance** — GitHub-derived skills now add `github`
+    to `profile.data_sources`.
 
 ---
 
@@ -157,16 +178,26 @@ error states, and toasts are used throughout.
 1. **Default board tokens drift.** Several previously-working Greenhouse/Lever/
    Ashby tokens now return 404. Defaults were reduced to boards that respond;
    extend them in `.env`. Failures are surfaced, not hidden.
-2. **YC Algolia key is stale** (403). The source is disabled by default; set a
-   current key and `ENABLE_SOURCE_YC_DIRECTORY=true` to enable it.
-3. **Founder email coverage is intentionally low.** Most startups publish no
-   public address; the Founder Contacts UI supports adding a personally verified
-   one with a source URL.
-4. **Docker not executed.** Compose, Dockerfiles and healthchecks are authored;
-   the sandbox has no Docker daemon. `docker compose config` was not run.
-5. **Real OAuth flows not exercised** (GitHub/Gmail) because no client secrets
+2. **YC Algolia key rotates.** The source is disabled by default. A current key
+   was published by ycombinator.com on 2026-11-28 and was used for the live test
+   (50 companies); it expires 2026-11-29. Supply a fresh key and
+   `ENABLE_SOURCE_YC_DIRECTORY=true`.
+3. **Brave Search is not configured.** `BRAVE_SEARCH_API_KEY` is missing, so the
+   source is reported `not configured` rather than connected.
+4. **Founder email coverage is intentionally zero in the live run.** 43 founders
+   were discovered; none published a personal email. The Founder Contacts UI
+   supports adding a personally verified one with a source URL.
+5. **TechCrunch returned 0 companies** on the current feed because no headline
+   matched the conservative funding/launch parser. This is a data-window
+   limitation, not a fabricated success.
+6. **GitHub discovery is noisy.** Some organizations are open-source projects or
+   consultancies. They remain `unverified` and are never described as hiring.
+7. **Docker and PostgreSQL were not executed.** Compose, Dockerfiles, Alembic and
+   pgvector types are authored; the sandbox has no Docker daemon or PostgreSQL.
+   `alembic upgrade head` and `alembic check` pass on SQLite.
+8. **Real OAuth flows not exercised** (GitHub/Gmail) because no client secrets
    were available. Public GitHub mode and simulated Gmail sending were tested.
-6. **Email writing quality in heuristic mode** is intentionally plain. With an
+9. **Email writing quality in heuristic mode** is intentionally plain. With an
    OpenAI key the LLM path is used, with one deterministic repair pass if the
    validator flags an issue.
 

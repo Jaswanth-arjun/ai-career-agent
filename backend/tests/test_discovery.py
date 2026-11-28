@@ -145,7 +145,10 @@ def test_collect_from_sources_respects_live_discovery_switch(db):
 
     totals = collect_from_sources(db, run)
     db.commit()
-    assert totals == {"companies": 0, "jobs": 0, "sources_ok": 0, "sources_failed": 0, "skipped": 0}
+    assert totals["sources_checked"] == 0
+    assert totals["companies_discovered"] == 0
+    assert totals["jobs_discovered"] == 0
+    assert totals["sources_failed"] == 0
     assert run.source_summary and run.source_summary[0]["skipped"] is True
     assert "disabled" in run.log_excerpt.lower()
 
@@ -163,16 +166,32 @@ def test_run_discovery_marks_completed(db, monkeypatch):
     assert run.status == "completed"
     assert run.finished_at is not None
     assert run.duration_seconds is not None
+    assert run.sources_checked == 0
+    assert run.companies_created == 0
+    assert run.jobs_created == 0
     assert "trigger=manual" in run.log_excerpt
 
 
-def test_source_registry_requires_no_credentials():
+def test_source_registry_declares_credential_requirements():
     registry = {entry["name"]: entry for entry in source_registry()}
-    assert {"greenhouse", "lever", "ashby", "hn_who_is_hiring", "remotive", "arbeitnow", "yc_directory"} <= set(
-        registry
-    )
-    for entry in registry.values():
-        assert entry["requires_credentials"] is False
+    assert {
+        "greenhouse",
+        "lever",
+        "ashby",
+        "hn_who_is_hiring",
+        "remotive",
+        "arbeitnow",
+        "yc_directory",
+        "product_hunt",
+        "techcrunch",
+        "github",
+        "search_api",
+    } <= set(registry)
+    for name in ("greenhouse", "lever", "ashby", "hn_who_is_hiring", "remotive", "arbeitnow", "product_hunt", "techcrunch", "github"):
+        assert registry[name]["requires_credentials"] is False
+    # Brave Search is opt-in and must say so rather than pretending to work.
+    assert registry["search_api"]["requires_credentials"] is True
+    assert registry["search_api"]["configured"] is False
 
 
 def test_hn_company_name_filter_rejects_prose():
@@ -195,3 +214,118 @@ def test_startup_slug_and_domain_normalisation(db):
     assert company.domain == "delta-systems.test"
     assert company.name == "Delta   Systems"
     assert db.query(StartupCompany).filter(StartupCompany.id == company.id).count() == 1
+
+
+PRODUCT_HUNT_ATOM = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>Acme Copilot</title>
+    <link rel="alternate" href="https://www.producthunt.com/products/acme-copilot"/>
+    <published>2026-11-27T10:00:00-08:00</published>
+    <content type="html">&lt;p&gt;AI copilot for sales teams&lt;/p&gt;&lt;p&gt;&lt;a href="https://www.producthunt.com/r/p/1"&gt;Link&lt;/a&gt;&lt;/p&gt;</content>
+    <author><name>Jane Maker</name></author>
+  </entry>
+</feed>"""
+
+TECHCRUNCH_RSS = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Acme AI raises $12M to automate sales</title>
+    <link>https://techcrunch.com/2026/11/26/acme-ai-raises-12m/</link>
+    <description><![CDATA[Acme AI builds AI agents for sales teams.]]></description>
+    <pubDate>Thu, 26 Nov 2026 20:03:54 +0000</pubDate>
+    <category>AI</category>
+  </item>
+  <item>
+    <title>Nvidia hits pause on chip shipments</title>
+    <link>https://techcrunch.com/2026/11/26/nvidia/</link>
+    <description><![CDATA[Not a company launch.]]></description>
+  </item>
+</channel></rss>"""
+
+
+def test_product_hunt_feed_connector(monkeypatch):
+    monkeypatch.setattr(sources, "http_get_text", lambda url, timeout=None, headers=None: (PRODUCT_HUNT_ATOM, url))
+    result = sources.fetch_product_hunt(limit=10)
+    assert result.ok is True
+    assert len(result.companies) == 1
+    company = result.companies[0]
+    assert company.name == "Acme Copilot"
+    assert "AI copilot" in company.description
+    assert company.source == "product_hunt"
+    assert company.verification_status == "unverified"
+    assert company.source_url.endswith("/products/acme-copilot")
+
+
+def test_techcrunch_rss_connector(monkeypatch):
+    monkeypatch.setattr(sources, "http_get_text", lambda url, timeout=None, headers=None: (TECHCRUNCH_RSS, url))
+    result = sources.fetch_techcrunch(limit=10)
+    assert result.ok is True
+    assert len(result.companies) == 1
+    company = result.companies[0]
+    assert company.name == "Acme AI"
+    assert company.source == "techcrunch"
+    assert "raises" in company.raw["article_title"].lower()
+    assert company.verification_status == "unverified"
+
+
+def test_github_connector_keeps_organizations(monkeypatch):
+    payload = {
+        "items": [
+            {
+                "owner": {"login": "acme-ai", "type": "Organization"},
+                "full_name": "acme-ai/platform",
+                "homepage": "https://acme-ai.test",
+                "description": "AI agents platform for sales teams",
+                "topics": ["ai", "startup"],
+                "language": "Python",
+                "html_url": "https://github.com/acme-ai/platform",
+                "stargazers_count": 120,
+            },
+            {
+                "owner": {"login": "random-dev", "type": "User"},
+                "full_name": "random-dev/scripts",
+                "homepage": "",
+                "description": "personal scripts",
+                "topics": [],
+                "language": "Shell",
+                "html_url": "https://github.com/random-dev/scripts",
+                "stargazers_count": 2,
+            },
+        ]
+    }
+    monkeypatch.setattr(sources, "http_get_json", lambda *a, **k: payload)
+    result = sources.fetch_github_discovery(limit=10)
+    assert result.ok is True
+    assert len(result.companies) == 1
+    company = result.companies[0]
+    assert company.name == "acme-ai"
+    assert company.website == "https://acme-ai.test"
+    assert "Python" in company.technologies
+    assert company.verification_status == "unverified"
+
+
+def test_search_api_waits_for_configuration(monkeypatch):
+    monkeypatch.setattr(sources.settings, "brave_search_api_key", "")
+    result = sources.fetch_search_api()
+    assert result.skipped is True
+    assert result.ok is False
+    assert "BRAVE_SEARCH_API_KEY" in result.note
+
+
+def test_search_api_parsing_filters_directories(monkeypatch):
+    monkeypatch.setattr(sources.settings, "brave_search_api_key", "test-key")
+    payload = {
+        "web": {
+            "results": [
+                {"title": "Acme AI - AI agents for sales", "url": "https://acme-ai.test", "description": "AI agents"},
+                {"title": "Acme on LinkedIn", "url": "https://www.linkedin.com/company/acme", "description": ""},
+            ]
+        }
+    }
+    monkeypatch.setattr(sources, "http_get_json", lambda *a, **k: payload)
+    result = sources.fetch_search_api(limit=5)
+    assert result.ok is True
+    assert len(result.companies) == 1
+    assert result.companies[0].name == "Acme AI"
+    assert result.companies[0].website == "https://acme-ai.test"

@@ -11,6 +11,7 @@ import html
 import logging
 import re
 import time
+import xml.etree.ElementTree as ET
 from typing import Any
 
 from app.core.config import settings
@@ -267,6 +268,10 @@ def _plausible_company_name(name: str) -> bool:
         r"\b(is|are|was|were|have|has|had|need|needs|looking|hiring|seeking|knowing)\b", lowered
     ):
         return False
+    if re.search(r"\b(engineer|developer|designer|manager|scientist|analyst|intern|remote|onsite|hybrid)\b", lowered):
+        return False
+    if lowered in {"telehealth", "fintech", "healthtech", "edtech", "startup", "startups", "ai", "remote"}:
+        return False
     return True
 
 
@@ -486,7 +491,7 @@ def fetch_yc_directory(limit: int = 60, query: str = "") -> SourceResult:
         payload = {
             "query": query,
             "hitsPerPage": min(limit, 100),
-            "numericFilters": ["team_size>=1"],
+            "numericFilters": ["team_size>=1", "team_size<=200"],
         }
         with httpx.Client(timeout=settings.http_timeout_seconds) as client:
             resp = client.post(
@@ -525,7 +530,8 @@ def fetch_yc_directory(limit: int = 60, query: str = "") -> SourceResult:
                     ),
                     source="yc_directory",
                     source_url=str(hit.get("url") or f"https://www.ycombinator.com/companies/{slugify(name)}"),
-                    verified=True,
+                    verified=False,
+                    verification_status="verified_source",
                     raw={
                         "batch": batch,
                         "team_size": team_size,
@@ -547,6 +553,352 @@ def fetch_yc_directory(limit: int = 60, query: str = "") -> SourceResult:
 # --------------------------------------------------------------------------- #
 # Company website research
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# Product Hunt — official GraphQL API when a token is configured, otherwise the
+# public Atom feed. Products are startup signals, not verified companies.
+# --------------------------------------------------------------------------- #
+PRODUCT_HUNT_GRAPHQL = "https://api.producthunt.com/v2/api/graphql"
+ATOM_NS = {"a": "http://www.w3.org/2005/Atom"}
+
+
+def _product_hunt_entries_from_feed(limit: int) -> list[dict[str, Any]]:
+    text, _ = http_get_text(settings.product_hunt_feed_url)
+    root = ET.fromstring(text)
+    entries: list[dict[str, Any]] = []
+    for entry in root.findall("a:entry", ATOM_NS)[:limit]:
+        title = (entry.findtext("a:title", default="", namespaces=ATOM_NS) or "").strip()
+        link_el = entry.find("a:link", ATOM_NS)
+        product_url = link_el.get("href", "") if link_el is not None else ""
+        content_html = entry.findtext("a:content", default="", namespaces=ATOM_NS) or ""
+        tagline = clean_description(content_html, 500)
+        # The feed's "Link" entry is a Product Hunt redirect to the product site.
+        redirect = re.search(r'href="(https://www\.producthunt\.com/r/p/[^"]+)"', content_html)
+        author = entry.findtext("a:author/a:name", default="", namespaces=ATOM_NS) or ""
+        published = entry.findtext("a:published", default="", namespaces=ATOM_NS) or ""
+        if not title or not product_url:
+            continue
+        entries.append(
+            {
+                "name": title,
+                "tagline": tagline,
+                "product_url": product_url,
+                "website": "",
+                "redirect_url": redirect.group(1) if redirect else "",
+                "maker": author.strip(),
+                "published": published,
+                "source": "product_hunt_feed",
+            }
+        )
+    return entries
+
+
+def fetch_product_hunt(limit: int = 30) -> SourceResult:
+    started = time.time()
+    result = SourceResult(source="product_hunt", ok=False)
+    try:
+        records: list[dict[str, Any]] = []
+        if settings.product_hunt_token:
+            query = """
+            query($first: Int!) {
+              posts(first: $first, order: RANKING) {
+                edges { node { name tagline url website createdAt
+                  topics { edges { node { name } } } } }
+              }
+            }
+            """
+            with httpx.Client(timeout=settings.http_timeout_seconds) as client:
+                resp = client.post(
+                    PRODUCT_HUNT_GRAPHQL,
+                    json={"query": query, "variables": {"first": limit}},
+                    headers={
+                        "Authorization": f"Bearer {settings.product_hunt_token}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "User-Agent": settings.discovery_user_agent,
+                    },
+                )
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Product Hunt API HTTP {resp.status_code}: {resp.text[:160]}")
+            payload = resp.json()
+            if payload.get("errors"):
+                raise RuntimeError(f"Product Hunt API error: {str(payload['errors'])[:200]}")
+            for edge in ((payload.get("data") or {}).get("posts") or {}).get("edges", [])[:limit]:
+                node = edge.get("node") or {}
+                topics = [
+                    ((t.get("node") or {}).get("name") or "")
+                    for t in ((node.get("topics") or {}).get("edges") or [])
+                ]
+                records.append(
+                    {
+                        "name": str(node.get("name") or "").strip(),
+                        "tagline": str(node.get("tagline") or "").strip(),
+                        "product_url": str(node.get("url") or ""),
+                        "website": str(node.get("website") or ""),
+                        "redirect_url": "",
+                        "maker": "",
+                        "published": str(node.get("createdAt") or ""),
+                        "source": "product_hunt_api",
+                        "topics": [t for t in topics if t],
+                    }
+                )
+        else:
+            records = _product_hunt_entries_from_feed(limit)
+
+        for item in records:
+            name = sanitize_external(item["name"], 200).strip()
+            if not name:
+                continue
+            description = sanitize_external(item.get("tagline") or "", 1200)
+            techs = tech_stack_from_text(" ".join([description, " ".join(item.get("topics") or [])]))
+            result.companies.append(
+                DiscoveredCompany(
+                    name=name,
+                    website=(item.get("website") or "")[:600],
+                    description=description,
+                    industry=infer_industry(description or name),
+                    technologies=techs,
+                    source="product_hunt",
+                    source_url=(item.get("product_url") or "")[:1000],
+                    verified=False,
+                    verification_status="unverified",
+                    raw=item,
+                )
+            )
+        result.ok = True
+        result.note = (
+            "Product Hunt GraphQL API"
+            if settings.product_hunt_token
+            else "Product Hunt public Atom feed (products are discovery signals, not verified companies)"
+        )
+        result.duration_ms = int((time.time() - started) * 1000)
+    except Exception as exc:
+        result.error = str(exc)[:300]
+        result.duration_ms = int((time.time() - started) * 1000)
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# TechCrunch RSS — funding/launch signals only. Never treated as hiring proof.
+# --------------------------------------------------------------------------- #
+_TECHCRUNCH_FUNDING_RE = re.compile(
+    r"^(?:exclusive[:\s]+)?(?P<name>[A-Z][A-Za-z0-9&.\-' ]{1,45}?)\s+"
+    r"(?:raises|lands|secures|closes|nabs|picks up)\b",
+    re.IGNORECASE,
+)
+_TECHCRUNCH_LAUNCH_RE = re.compile(
+    r"^(?:exclusive[:\s]+)?(?P<name>[A-Z][A-Za-z0-9&.\-' ]{1,45}?)\s+"
+    r"(?:launches|unveils|debuts|introduces)\b",
+    re.IGNORECASE,
+)
+TECHCRUNCH_SKIP_NAMES = {
+    "startup",
+    "startups",
+    "ai",
+    "the",
+    "this",
+    "new",
+    "techcrunch",
+    "exclusive",
+    "report",
+}
+
+
+def fetch_techcrunch(limit: int = 30) -> SourceResult:
+    started = time.time()
+    result = SourceResult(source="techcrunch", ok=False)
+    try:
+        text, _ = http_get_text(settings.techcrunch_feed_url)
+        root = ET.fromstring(text)
+        items = root.findall(".//item")[: max(limit * 3, limit)]
+        seen: set[str] = set()
+        for item in items:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            description = clean_description(item.findtext("description") or "", 1200)
+            pub = item.findtext("pubDate") or ""
+            categories = [c.text or "" for c in item.findall("category")]
+            match = _TECHCRUNCH_FUNDING_RE.match(title) or _TECHCRUNCH_LAUNCH_RE.match(title)
+            if not match:
+                continue
+            name = re.sub(r"\s+", " ", match.group("name")).strip(" ,.-")
+            if not name or len(name) < 2 or name.lower() in TECHCRUNCH_SKIP_NAMES:
+                continue
+            if name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            result.companies.append(
+                DiscoveredCompany(
+                    name=name[:200],
+                    website="",
+                    description=description,
+                    industry=infer_industry(f"{title} {' '.join(categories)}"),
+                    technologies=tech_stack_from_text(description),
+                    source="techcrunch",
+                    source_url=link[:1000],
+                    verified=False,
+                    verification_status="unverified",
+                    raw={
+                        "article_title": title,
+                        "article_url": link,
+                        "published_at": pub,
+                        "categories": categories[:8],
+                        "signal": "funding_or_launch",
+                    },
+                )
+            )
+            if len(result.companies) >= limit:
+                break
+        result.ok = True
+        result.note = "TechCrunch RSS funding/launch signals; not evidence of hiring"
+        result.duration_ms = int((time.time() - started) * 1000)
+    except Exception as exc:
+        result.error = str(exc)[:300]
+        result.duration_ms = int((time.time() - started) * 1000)
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# GitHub public search — startup organizations publishing code.
+# --------------------------------------------------------------------------- #
+def fetch_github_discovery(limit: int = 20) -> SourceResult:
+    started = time.time()
+    result = SourceResult(source="github", ok=False)
+    try:
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if settings.github_api_token:
+            headers["Authorization"] = f"Bearer {settings.github_api_token}"
+        data = http_get_json(
+            "https://api.github.com/search/repositories",
+            params={
+                "q": settings.github_discovery_query,
+                "sort": "updated",
+                "order": "desc",
+                "per_page": min(max(limit, 1), 50),
+            },
+            headers=headers,
+        )
+        items = (data or {}).get("items", []) if isinstance(data, dict) else []
+        seen: set[str] = set()
+        for repo in items:
+            owner = repo.get("owner") or {}
+            login = str(owner.get("login") or "").strip()
+            owner_type = str(owner.get("type") or "")
+            if not login or login.lower() in seen:
+                continue
+            # Organizations are much more likely to be companies than personal repos.
+            if owner_type != "Organization" and not repo.get("homepage"):
+                continue
+            seen.add(login.lower())
+            homepage = str(repo.get("homepage") or "")
+            website = homepage if homepage.startswith("http") else ""
+            topics = [str(t) for t in (repo.get("topics") or [])]
+            description = str(repo.get("description") or "")
+            techs = list(
+                dict.fromkeys(
+                    [*( [str(repo.get("language"))] if repo.get("language") else [] ), *topics, *tech_stack_from_text(description)]
+                )
+            )[:20]
+            result.companies.append(
+                DiscoveredCompany(
+                    name=login[:200],
+                    website=website[:600],
+                    description=sanitize_external(description, 1200),
+                    industry=infer_industry(f"{description} {' '.join(topics)}"),
+                    technologies=techs,
+                    source="github",
+                    source_url=str(repo.get("html_url") or "")[:1000],
+                    verified=False,
+                    verification_status="unverified",
+                    raw={
+                        "repo_full_name": repo.get("full_name"),
+                        "owner_type": owner_type,
+                        "stars": repo.get("stargazers_count"),
+                        "topics": topics[:12],
+                    },
+                )
+            )
+            if len(result.companies) >= limit:
+                break
+        result.ok = True
+        result.note = f"GitHub public search: {settings.github_discovery_query}"
+        result.duration_ms = int((time.time() - started) * 1000)
+    except Exception as exc:
+        result.error = str(exc)[:300]
+        result.duration_ms = int((time.time() - started) * 1000)
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Brave Search API — opt-in, requires BRAVE_SEARCH_API_KEY.
+# --------------------------------------------------------------------------- #
+SEARCH_SKIP_DOMAINS = (
+    "linkedin.com",
+    "indeed.com",
+    "glassdoor.com",
+    "techcrunch.com",
+    "ycombinator.com",
+    "github.com",
+    "producthunt.com",
+    "wikipedia.org",
+    "reddit.com",
+    "medium.com",
+    "forbes.com",
+    "bloomberg.com",
+    "crunchbase.com",
+    "wellfound.com",
+    "angel.co",
+)
+
+
+def fetch_search_api(limit: int = 15) -> SourceResult:
+    started = time.time()
+    result = SourceResult(source="search_api", ok=False)
+    if not settings.brave_search_api_key:
+        result.skipped = True
+        result.note = "BRAVE_SEARCH_API_KEY is not configured"
+        result.duration_ms = int((time.time() - started) * 1000)
+        return result
+    try:
+        data = http_get_json(
+            "https://api.search.brave.com/res/v1/web/search",
+            params={"q": settings.search_api_query, "count": min(max(limit, 1), 20)},
+            headers={
+                "Accept": "application/json",
+                "X-Subscription-Token": settings.brave_search_api_key,
+            },
+        )
+        results = ((data or {}).get("web") or {}).get("results", [])
+        for item in results[:limit]:
+            url = str(item.get("url") or "")
+            title = str(item.get("title") or "").strip()
+            domain = domain_from_url(url)
+            if not url or any(domain == d or domain.endswith("." + d) for d in SEARCH_SKIP_DOMAINS):
+                continue
+            name = re.split(r"\s+[|\-–—:]\s+", title)[0].strip()
+            if not name or len(name.split()) > 5 or len(name) < 2:
+                continue
+            result.companies.append(
+                DiscoveredCompany(
+                    name=sanitize_external(name, 200),
+                    website=url[:600],
+                    description=sanitize_external(str(item.get("description") or ""), 1200),
+                    industry=infer_industry(title),
+                    source="search_api",
+                    source_url=url[:1000],
+                    verified=False,
+                    verification_status="unverified",
+                    raw={"title": title, "query": settings.search_api_query},
+                )
+            )
+        result.ok = True
+        result.note = f"Brave Search: {settings.search_api_query}"
+        result.duration_ms = int((time.time() - started) * 1000)
+    except Exception as exc:
+        result.error = str(exc)[:300]
+        result.duration_ms = int((time.time() - started) * 1000)
+    return result
+
+
 def research_website(url: str) -> dict[str, Any]:
     """Fetch a company's public homepage. Returns extracted text, no execution."""
     try:
@@ -571,4 +923,5 @@ def research_website(url: str) -> dict[str, Any]:
         "meta_description": description,
         "text": text[:20000],
         "text_hash": content_hash(text[:20000]),
+        "links": [m[:1000] for m in re.findall(r'href=["\'](https?://[^"\']+)', raw_html, re.I)][:200],
     }

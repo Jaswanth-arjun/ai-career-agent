@@ -15,7 +15,14 @@ indicator rather than a probability of being hired.
 ## Highlights
 
 - **Startup discovery** from credential-free public APIs: Greenhouse, Lever,
-  Ashby, Hacker News “Who is hiring”, Remotive, Arbeitnow and the YC directory.
+  Ashby, Hacker News “Who is hiring”, Product Hunt (public feed or GraphQL),
+  TechCrunch RSS, GitHub public search, Remotive, Arbeitnow and the YC directory.
+  Brave Search is supported as an opt-in keyed source.
+- **Website validation** before a company is treated as live: ATS boards,
+  company homepages and job pages are fetched and recorded with source URLs.
+- **Startup-level hiring state** — `ACTIVE_JOB_FOUND`, `HIRING_SIGNAL_FOUND`,
+  `NO_PUBLIC_OPENING_FOUND` or `VERIFICATION_REQUIRED` — separate from the
+  per-job status, so a potential fit can never masquerade as a vacancy.
 - **Candidate intelligence** from resume PDF/DOCX/TXT, manual entry, LinkedIn PDF
   exports (never scraping) and public GitHub repositories.
 - **Hybrid matching** — skills, project evidence, experience/eligibility, role,
@@ -108,6 +115,22 @@ python -m pytest -q
 
 The suite uses a throwaway SQLite database, disables live discovery and enables
 Gmail simulation; no network or credentials are required.
+
+Live source and pipeline checks (real network, opt-in):
+
+```bash
+python -m scripts.source_healthcheck
+python -m scripts.run_live_discovery --research-limit 6 --search "AI"
+python -m scripts.evidence_query
+```
+
+Real worker/Beat verification without Redis (Windows requires
+`pip install -r requirements-dev.txt` for `pywin32`):
+
+```bash
+python -m scripts.celery_worker_verify   # separate terminal
+python -m scripts.celery_beat_verify     # separate terminal
+```
 
 ---
 
@@ -230,7 +253,7 @@ ai-career-agent/
 │   │   ├── services/           discovery, research, matching, emails, gmail…
 │   │   ├── workers/            Celery app + tasks
 │   │   └── main.py             app factory, middleware, health
-│   ├── tests/                  77 tests
+│   ├── tests/                  95 tests
 │   ├── Dockerfile
 │   └── requirements.txt
 ├── frontend/
@@ -276,14 +299,26 @@ Full interactive docs at `/api/docs`.
 
 - Default public board tokens can go stale when a company switches ATS; failed
   tokens are reported in the run summary rather than hidden. Extend via `.env`.
-- The YC Algolia key rotates; the source is disabled by default until a current
-  key is configured.
-- Founder email discovery only stores what is publicly listed; many early-stage
-  teams publish no email, so you may need to add a personally verified one.
+- The YC Algolia key rotates. The source is disabled by default; set a current
+  `YC_ALGOLIA_API_KEY` and `ENABLE_SOURCE_YC_DIRECTORY=true` to use it. A live
+  test on 2026-11-28 retrieved 50 YC companies with the key published by
+  ycombinator.com.
+- Product Hunt products and GitHub organizations are **discovery signals**, not
+  verified companies. They are stored as unverified until a website is checked.
+- TechCrunch is parsed conservatively for funding/launch headlines only; a quiet
+  news window can legitimately return zero companies.
+- Brave Search is implemented but reports `not configured` without
+  `BRAVE_SEARCH_API_KEY`.
+- Founder email discovery only stores what is publicly listed. In the live run,
+  43 founders were found and **0 public emails**; no address was guessed, so
+  those drafts remain unsendable until a user adds a personally verified one.
 - `Docker` was authored but could not be executed in the development sandbox
-  (no Docker daemon); local SQLite mode is fully exercised.
+  (no Docker daemon); local SQLite mode is fully exercised. The same applies to
+  PostgreSQL/pgvector runtime validation.
 - Real Gmail delivery requires Google OAuth credentials; local tests use the
   explicit simulation mode.
 
-See [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md) for the current build status,
-test results and next steps.
+See [`CORE_FEATURE_AUDIT.md`](CORE_FEATURE_AUDIT.md),
+[`SOURCE_INTEGRATION_STATUS.md`](SOURCE_INTEGRATION_STATUS.md) and
+[`TEST_REPORT.md`](TEST_REPORT.md) for the audit, live source results and test
+evidence. [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md) tracks the build state.

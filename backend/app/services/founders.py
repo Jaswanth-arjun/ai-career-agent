@@ -12,7 +12,9 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timezone
+from urllib.parse import urljoin
 
+from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -23,6 +25,7 @@ from app.services.ai.provider import get_provider
 from app.services.discovery.base import http_get_text
 from app.services.text import (
     EMAIL_RE,
+    domain_from_url,
     extract_emails,
     is_likely_personal_email,
     normalize_whitespace,
@@ -59,6 +62,45 @@ def _candidate_pages(website: str) -> list[str]:
     if not base:
         return []
     return [base + suffix for suffix in TARGET_PAGES]
+
+
+def _discover_team_links(base_url: str, raw_html: str) -> list[str]:
+    """Find About/Team/People links on the homepage without crawling the web."""
+    if not raw_html:
+        return []
+    try:
+        soup = BeautifulSoup(raw_html, "lxml")
+    except Exception:
+        return []
+    base_domain = domain_from_url(base_url)
+    found: list[str] = []
+    for anchor in soup.find_all("a", href=True):
+        label = f"{anchor.get_text(' ', strip=True)} {anchor.get('href', '')}".lower()
+        if not re.search(r"\b(about|team|company|people|leadership|founders?|our story|who we are)\b", label):
+            continue
+        href = urljoin(base_url, anchor["href"])
+        if not href.startswith("http"):
+            continue
+        if domain_from_url(href) != base_domain:
+            continue
+        if href not in found:
+            found.append(href)
+        if len(found) >= 6:
+            break
+    return found
+
+
+def _emails_from_html(raw_html: str) -> list[str]:
+    if not raw_html:
+        return []
+    mailto = re.findall(r"mailto:([^\"'?>\s]+)", raw_html, re.I)
+    decoded = []
+    for value in mailto:
+        cleaned = value.strip().lower().rstrip(".")
+        if EMAIL_RE.fullmatch(cleaned):
+            decoded.append(cleaned)
+    decoded.extend(extract_emails(strip_html(raw_html)))
+    return list(dict.fromkeys(decoded))
 
 
 def heuristic_people(text: str, emails: list[str]) -> list[dict]:
@@ -116,23 +158,46 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
 
     pages_text: list[tuple[str, str]] = []
     all_emails: list[str] = []
-    for url in _candidate_pages(company.website)[:4]:
+    seen_pages: set[str] = set()
+
+    home_url = (company.website or company.careers_url or "").rstrip("/")
+    home_html = ""
+    home_final = home_url
+    if home_url:
+        try:
+            home_html, home_final = http_get_text(home_url)
+            home_text = normalize_whitespace(strip_html(home_html))
+            if len(home_text) >= 80:
+                pages_text.append((home_final, home_text[:15000]))
+                seen_pages.add(home_final)
+            all_emails.extend(_emails_from_html(home_html))
+        except Exception:
+            pass
+
+    candidates = _discover_team_links(home_final, home_html) + _candidate_pages(company.website)
+    for url in candidates:
+        if len(pages_text) >= 5:
+            break
+        if not url or url in seen_pages:
+            continue
         try:
             raw_html, final_url = http_get_text(url)
         except Exception:
             continue
+        if final_url in seen_pages:
+            continue
         text = normalize_whitespace(strip_html(raw_html))
         if len(text) < 80:
             continue
+        seen_pages.add(final_url)
         pages_text.append((final_url, text[:15000]))
-        all_emails.extend(extract_emails(text))
-        if len(pages_text) >= 2 and any(p for p in pages_text if "team" in p[0] or "about" in p[0]):
-            break
+        all_emails.extend(_emails_from_html(raw_html))
 
     if not pages_text:
         return {"ok": False, "reason": "company pages unreachable", "founders": 0}
 
     combined = "\n".join(t for _, t in pages_text)
+    combined_lower = combined.lower()
     combined_emails = list(dict.fromkeys(all_emails))
     heuristic = {
         "people": heuristic_people(combined, combined_emails),
@@ -158,10 +223,20 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         designation = sanitize_external(str(person.get("designation") or ""), 200).strip()
         if not name or len(name.split()) < 2:
             continue
+        # Reject hallucinated names: the person's name must appear verbatim in
+        # the public pages we actually fetched.
+        if name.lower() not in combined_lower:
+            continue
         normalized = re.sub(r"\s+", " ", name.lower())
         existing = next((f for f in company.founders if f.name_normalized == normalized), None)
         email = str(person.get("public_email") or "").strip().lower()
-        email_in_source = bool(email) and email in {e.lower() for e in combined_emails}
+        email_pages = [
+            url
+            for url, text in pages_text
+            if email and email.lower() in text.lower() and name.lower() in text.lower()
+        ]
+        email_in_source = bool(email) and email in {e.lower() for e in combined_emails} and bool(email_pages)
+        person_source = next((url for url, text in pages_text if name.lower() in text.lower()), pages_text[0][0])
 
         if existing is None:
             existing = Founder(
@@ -171,40 +246,36 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 company=company.name,
                 source_urls=[],
             )
-            db.add(existing)
+            company.founders.append(existing)
             created += 1
         existing.designation = designation or existing.designation
         existing.company = company.name
         existing.seniority_rank = rank_designation(designation)
         existing.public_profile_url = str(person.get("profile_url") or existing.public_profile_url or "")[:800]
-        sources = list(existing.source_urls or [])
-        for url, _ in pages_text:
-            if url not in sources:
-                sources.append(url)
-        existing.source_urls = sources[:8]
+        sources = [person_source, *[url for url, _ in pages_text if url != person_source]]
+        existing.source_urls = list(dict.fromkeys([*(existing.source_urls or []), *sources]))[:8]
+        db.flush()
         if email_in_source and not existing.public_email:
             existing.public_email = email[:320]
             existing.email_verification_status = "public_listed"
-            existing.email_source = "listed verbatim on company website"
-            existing.verified = True
+            existing.email_source = "listed verbatim alongside this person on the company website"
             db.add(
                 FounderContact(
                     founder_id=existing.id,
                     contact_type="email",
                     value=email[:600],
                     verification_status="public_listed",
-                    source_url=pages_text[0][0][:800],
+                    source_url=email_pages[0][:800],
                     is_public=True,
                 )
             )
         elif not existing.public_email:
             existing.email_verification_status = "unavailable"
-        existing.verified = existing.verified or bool(email_in_source)
+        existing.verified = True
         existing.research_notes = (
-            "Found on the company's public website."
-            if existing.verified
-            else "Found on the company's public website; email not published."
-        )
+            f"Name evidence: {person_source}. "
+            + ("Email listed publicly beside this person." if email_in_source else "No public email published; do not guess one.")
+        )[:2000]
         db.flush()
 
     general = str(data.get("general_contact_email") or "")

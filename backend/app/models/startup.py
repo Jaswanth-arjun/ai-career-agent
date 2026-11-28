@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import GUID, Base, EmbeddingType, JSONType, TimestampMixin, UUIDMixin
@@ -41,6 +41,12 @@ class StartupCompany(Base, UUIDMixin, TimestampMixin):
     source_urls: Mapped[list | None] = mapped_column(JSONType(), default=list)
     discovery_source: Mapped[str] = mapped_column(String(80), default="manual", nullable=False, index=True)
     verification_status: Mapped[str] = mapped_column(String(40), default="unverified", nullable=False)
+    # ACTIVE_JOB_FOUND | HIRING_SIGNAL_FOUND | NO_PUBLIC_OPENING_FOUND | VERIFICATION_REQUIRED
+    hiring_status: Mapped[str] = mapped_column(
+        String(40), default="VERIFICATION_REQUIRED", server_default="VERIFICATION_REQUIRED", nullable=False, index=True
+    )
+    website_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    last_job_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verification_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

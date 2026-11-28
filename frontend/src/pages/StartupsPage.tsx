@@ -14,7 +14,7 @@ import {
 import { useApi } from "../hooks/useApi";
 import { del, errorMessage, get, post } from "../lib/api";
 import { useToast } from "../context/ToastContext";
-import { cn, formatDate } from "../lib/format";
+import { cn, formatDate, hiringTone, HIRING_STATUS_LABELS } from "../lib/format";
 import {
   Badge,
   Button,
@@ -32,6 +32,7 @@ export default function StartupsPage() {
   const [q, setQ] = useState("");
   const [industry, setIndustry] = useState("");
   const [sort, setSort] = useState("recent");
+  const [hiringStatus, setHiringStatus] = useState("");
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
@@ -43,11 +44,12 @@ export default function StartupsPage() {
         q: q || undefined,
         industry: industry || undefined,
         sort,
+        hiring_status: hiringStatus || undefined,
         verified_only: verifiedOnly || undefined,
         page,
         page_size: 24,
       }),
-    [q, industry, sort, verifiedOnly, page],
+    [q, industry, sort, hiringStatus, verifiedOnly, page],
   );
 
   const search = (e: FormEvent) => {
@@ -138,6 +140,24 @@ export default function StartupsPage() {
               </select>
             </Field>
           </div>
+          <div className="w-full lg:w-52">
+            <Field label="Hiring status">
+              <select
+                className="input"
+                value={hiringStatus}
+                onChange={(e) => {
+                  setHiringStatus(e.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="">Any status</option>
+                <option value="ACTIVE_JOB_FOUND">Verified opening</option>
+                <option value="HIRING_SIGNAL_FOUND">Hiring signal</option>
+                <option value="NO_PUBLIC_OPENING_FOUND">No public opening</option>
+                <option value="VERIFICATION_REQUIRED">Verification required</option>
+              </select>
+            </Field>
+          </div>
           <label className="flex items-center gap-2 pb-2 text-sm text-slate-300">
             <input
               type="checkbox"
@@ -219,6 +239,9 @@ export default function StartupsPage() {
                 </div>
 
                 <div className="mt-auto flex flex-wrap items-center gap-3 border-t border-ink-700/60 pt-3 text-[11px] text-slate-500">
+                  <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", hiringTone(s.hiring_status))}>
+                    {HIRING_STATUS_LABELS[s.hiring_status] || s.hiring_status}
+                  </span>
                   {s.location && (
                     <span className="flex items-center gap-1">
                       <MapPin className="h-3 w-3" /> {s.location}

@@ -37,6 +37,7 @@ def list_startups(
     industry: str | None = Query(default=None, max_length=80),
     source: str | None = Query(default=None, max_length=80),
     has_jobs: bool | None = None,
+    hiring_status: str | None = Query(default=None, max_length=40),
     verified_only: bool = False,
     sort: str = Query(default="recent", pattern="^(recent|name|jobs|match)$"),
     page: Pagination = Depends(pagination),
@@ -65,6 +66,8 @@ def list_startups(
                 select(Job.startup_id).where(Job.is_active.is_(True), Job.status == "verified_active")
             )
         )
+    if hiring_status:
+        stmt = stmt.where(StartupCompany.hiring_status == hiring_status)
 
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
 

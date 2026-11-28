@@ -30,6 +30,14 @@ from app.services.text import (
 
 logger = logging.getLogger(__name__)
 
+VERIFICATION_RANK = {
+    "verification_required": 0,
+    "unverified": 1,
+    "verified_source": 2,
+    "verified_public_page": 3,
+    "verified_live": 4,
+}
+
 
 @dataclass
 class DiscoveredCompany:
@@ -47,6 +55,7 @@ class DiscoveredCompany:
     source: str = "manual"
     source_url: str = ""
     verified: bool = False
+    verification_status: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -97,7 +106,13 @@ class SourceResult:
         }
 
 
-def http_get_json(url: str, params: dict | None = None, timeout: int | None = None, retries: int = 2) -> Any:
+def http_get_json(
+    url: str,
+    params: dict | None = None,
+    timeout: int | None = None,
+    retries: int = 2,
+    headers: dict | None = None,
+) -> Any:
     """Polite GET with retry/backoff. Never sends credentials to unknown hosts."""
     last_error = ""
     for attempt in range(retries + 1):
@@ -108,6 +123,7 @@ def http_get_json(url: str, params: dict | None = None, timeout: int | None = No
                 headers={
                     "User-Agent": settings.discovery_user_agent,
                     "Accept": "application/json",
+                    **(headers or {}),
                 },
             ) as client:
                 resp = client.get(url, params=params)
@@ -130,21 +146,22 @@ def http_get_json(url: str, params: dict | None = None, timeout: int | None = No
     raise RuntimeError(f"GET {url} failed after retries: {last_error}")
 
 
-def http_get_text(url: str, timeout: int | None = None) -> tuple[str, str]:
+def http_get_text(url: str, timeout: int | None = None, headers: dict | None = None) -> tuple[str, str]:
     """Return (text, final_url). Only text/html is accepted."""
     with httpx.Client(
         timeout=timeout or settings.http_timeout_seconds,
         follow_redirects=True,
         headers={
             "User-Agent": settings.discovery_user_agent,
-            "Accept": "text/html,application/xhtml+xml",
+            "Accept": "text/html,application/xhtml+xml,application/atom+xml,application/rss+xml",
+            **(headers or {}),
         },
     ) as client:
         resp = client.get(url)
     if resp.status_code >= 400:
         raise RuntimeError(f"HTTP {resp.status_code} for {url}")
-    ctype = resp.headers.get("content-type", "")
-    if "html" not in ctype and "text" not in ctype:
+    ctype = resp.headers.get("content-type", "").lower()
+    if not any(token in ctype for token in ("html", "text", "xml", "atom", "rss")):
         raise RuntimeError(f"Unsupported content type {ctype}")
     return resp.text[:1_500_000], str(resp.url)
 
@@ -250,10 +267,19 @@ def upsert_startup(db: Session, data: DiscoveredCompany, research: bool = False)
     company.source_urls = sources[-20:]
     if not company.discovery_source or company.discovery_source == "manual":
         company.discovery_source = data.source[:80]
-    company.verification_status = "verified_live" if data.verified else (company.verification_status or "unverified")
+    proposed_status = data.verification_status or ("verified_live" if data.verified else "")
+    if proposed_status and VERIFICATION_RANK.get(proposed_status, 0) > VERIFICATION_RANK.get(
+        company.verification_status or "unverified", 0
+    ):
+        company.verification_status = proposed_status
+    elif not company.verification_status:
+        company.verification_status = "unverified"
     company.last_seen_at = datetime.now(timezone.utc)
     if created:
         company.content_hash = content_hash(company.name, company.website, company.description)
+
+    # Assign an id before recording the source row.
+    db.flush()
 
     if data.source_url:
         exists = db.execute(

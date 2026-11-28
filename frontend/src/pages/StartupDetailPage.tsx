@@ -19,7 +19,7 @@ import {
 import { useApi } from "../hooks/useApi";
 import { del, errorMessage, get, post } from "../lib/api";
 import { useToast } from "../context/ToastContext";
-import { cn, formatDate, prettyStatus, relativeTime, scoreTone, statusTone } from "../lib/format";
+import { cn, formatDate, hiringTone, HIRING_STATUS_LABELS, prettyStatus, relativeTime, scoreTone, statusTone } from "../lib/format";
 import {
   Badge,
   Button,
@@ -142,6 +142,9 @@ export default function StartupDetailPage() {
                 <span className={cn("rounded-full border px-2 py-0.5", statusTone(data.verification_status === "verified_live" ? "verified_active" : "new"))}>
                   {data.verification_status}
                 </span>
+                <span className={cn("rounded-full border px-2 py-0.5", hiringTone(data.hiring_status))}>
+                  {HIRING_STATUS_LABELS[data.hiring_status] || data.hiring_status}
+                </span>
               </div>
               {data.website && (
                 <a href={data.website} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs text-brand-300 hover:text-brand-200">
@@ -185,7 +188,28 @@ export default function StartupDetailPage() {
           </span>
           <span>Discovered via {data.discovery_source}</span>
           <span>Researched {relativeTime(data.last_researched_at)}</span>
+          <span>Jobs checked {relativeTime(data.last_job_check_at)}</span>
+          <span>{data.website_verified ? "Website validated" : "Website not independently validated"}</span>
         </div>
+
+        {data.source_urls?.length > 0 && (
+          <div className="mt-3 border-t border-ink-700/60 pt-3">
+            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Original sources</p>
+            <div className="flex flex-col gap-1">
+              {data.source_urls.slice(0, 6).map((url: string) => (
+                <a
+                  key={url}
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="truncate text-[11px] text-brand-300 hover:text-brand-200"
+                >
+                  {url} <ExternalLink className="inline h-2.5 w-2.5" />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-3">
