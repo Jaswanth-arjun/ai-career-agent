@@ -16,7 +16,11 @@ htmlcov/
 !.env.example
 !.env.production.example
 backend/data/
+/data/
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite3
 
 # ---- Node / frontend ----
