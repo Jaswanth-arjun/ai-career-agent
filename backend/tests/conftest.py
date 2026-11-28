@@ -16,7 +16,22 @@ os.environ["GMAIL_SIMULATION"] = "true"
 os.environ["RATE_LIMIT_API_PER_MINUTE"] = "100000"
 os.environ["RATE_LIMIT_AUTH_PER_MINUTE"] = "1000"
 os.environ["OPENAI_API_KEY"] = ""
+os.environ["BYNARA_API_KEY"] = ""
 os.environ["COOKIE_SECURE"] = "false"
+# Clear provider credentials explicitly so a developer's .env can never change
+# the outcome of the suite (env vars take precedence over .env in pydantic).
+for _credential in (
+    "GITHUB_CLIENT_ID",
+    "GITHUB_CLIENT_SECRET",
+    "GITHUB_API_TOKEN",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "PRODUCT_HUNT_TOKEN",
+    "BRAVE_SEARCH_API_KEY",
+    "YC_ALGOLIA_API_KEY",
+    "ENCRYPTION_KEY",
+):
+    os.environ[_credential] = ""
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

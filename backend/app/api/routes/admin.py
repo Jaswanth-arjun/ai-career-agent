@@ -68,7 +68,12 @@ def integration_health(user: User = Depends(get_admin_user), db: Session = Depen
             }
             for src in source_registry()
         ],
-        "ai": {"configured": settings.llm_configured, "model": settings.openai_model},
+        "ai": {
+            "configured": settings.llm_configured,
+            "provider": settings.ai_provider,
+            "model": settings.ai_model,
+            "embeddings": settings.ai_embeddings_mode,
+        },
         "github_oauth": settings.github_oauth_configured,
         "gmail_oauth": settings.gmail_oauth_configured,
         "gmail_simulation": settings.gmail_simulation,

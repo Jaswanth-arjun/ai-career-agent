@@ -27,7 +27,7 @@ from app.services.discovery.sources import (
     fetch_lever,
     research_website,
 )
-from app.services.status import refresh_hiring_status
+from app.services.status import record_opening_check, refresh_hiring_status
 from app.services.text import content_hash, domain_from_url, slugify
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,27 @@ ATS_HOSTS = (
     "gravatar.com",
 )
 
+# Sources whose pages list *other* companies (job boards, launch sites, news).
+# A page on one of these is never evidence that we reached the company's own
+# site, so it must never mark a row as ``website_verified``.
+LISTING_HOSTS = (
+    "arbeitnow.com",
+    "remotive.com",
+    "remoteok.com",
+    "weworkremotely.com",
+    "himalayas.app",
+    "jobicy.com",
+    "workatastartup.com",
+    "news.ycombinator.com",
+    "ycombinator.com",
+    "producthunt.com",
+    "techcrunch.com",
+    "crunchbase.com",
+    "wellfound.com",
+    "indeed.com",
+    "glassdoor.com",
+)
+
 ATS_BOARD_URL = {
     "greenhouse": "https://boards.greenhouse.io/{token}",
     "lever": "https://jobs.lever.co/{token}",
@@ -79,6 +100,11 @@ ATS_BOARD_URL = {
 
 def _is_ats_domain(domain: str) -> bool:
     return any(domain == host or domain.endswith("." + host) for host in ATS_HOSTS)
+
+
+def _is_listing_domain(domain: str) -> bool:
+    """True for job boards / launch sites that list companies rather than be one."""
+    return any(domain == host or domain.endswith("." + host) for host in LISTING_HOSTS)
 
 
 def _company_website_from_links(links: list[str], current_domain: str = "") -> str:
@@ -193,12 +219,19 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
                     url = board_url
     if not url and company.source_urls:
         for candidate in company.source_urls:
-            if candidate and "ycombinator.com/companies" not in candidate and "news.ycombinator.com" not in candidate:
+            if candidate and not _is_listing_domain(domain_from_url(candidate)):
                 url = candidate
                 break
     if not url:
         company.last_researched_at = now
         company.verification_notes = "No company website available; research limited to discovery metadata."
+        record_opening_check(
+            company,
+            "company_website",
+            "",
+            "no_website",
+            "No company website available to check for openings",
+        )
         refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
         db.flush()
         return {"ok": False, "reason": "no website", "company_id": company.id}
@@ -208,6 +241,13 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
         company.research_attempts = (company.research_attempts or 0) + 1
         company.last_researched_at = now
         company.verification_notes = f"Website unreachable: {page.get('error', '')[:200]}"
+        record_opening_check(
+            company,
+            "company_website",
+            url,
+            "error",
+            f"Website unreachable: {page.get('error', '')[:200]}",
+        )
         refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
         db.flush()
         return {"ok": False, "reason": page.get("error"), "company_id": company.id}
@@ -224,7 +264,19 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
                 page_is_ats = _is_ats_domain(page_domain)
                 url = inferred
 
-    company.website_verified = bool(page.get("ok") and not page_is_ats and page_domain)
+    # Only a page on the company's own domain counts as verifying the website.
+    # A fetched aggregator/listing page (arbeitnow, remotive, Product Hunt, YC)
+    # used to satisfy this and mislabelled rows as verified at the company site.
+    company.website_verified = bool(
+        page.get("ok")
+        and not page_is_ats
+        and not _is_listing_domain(page_domain)
+        and page_domain
+    )
+    if _is_listing_domain(page_domain):
+        company.verification_notes = (
+            f"Researched from a listing page ({page_domain}); company website not confirmed."
+        )[:2000]
     if page.get("url") and (not company.website or _is_ats_domain(domain_from_url(company.website))):
         company.website = page["url"][:600]
         company.domain = page_domain[:240]
@@ -271,10 +323,12 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
 
     # Detect ATS from the homepage and from the careers page.
     ats_type, ats_token = detect_ats(page.get("text", ""))
+    careers_fetched = False
     if not ats_type and company.careers_url:
         try:
             careers_page = research_website(company.careers_url)
             if careers_page.get("ok"):
+                careers_fetched = True
                 ats_type, ats_token = detect_ats(careers_page.get("text", ""))
         except Exception:
             pass
@@ -288,6 +342,30 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
                 "ashby": f"https://jobs.ashbyhq.com/{ats_token}",
                 "workable": f"https://apply.workable.com/{ats_token}",
             }.get(ats_type, "")[:800]
+        record_opening_check(
+            company,
+            f"{ats_type}_board",
+            company.careers_url,
+            "page_checked",
+            f"ATS detected: {ats_type}:{ats_token}",
+        )
+    elif careers_fetched:
+        record_opening_check(
+            company,
+            "careers_page",
+            company.careers_url,
+            "unparsed",
+            "Careers page fetched, but no supported ATS was detected",
+        )
+    else:
+        record_opening_check(
+            company,
+            "careers_page",
+            company.website or "",
+            "no_openings",
+            "Homepage checked; no careers page or supported ATS link was found",
+        )
+    record_opening_check(company, "company_homepage", page.get("url", url), "page_checked", "Homepage fetched")
 
     if not company.website and page.get("url"):
         company.website = page["url"][:600]
@@ -321,10 +399,26 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
     # ATS-backed companies are checked by fetch_company_jobs. Otherwise record
     # that we looked at the homepage/careers link and found no parsable vacancy.
     if company.ats_type and company.ats_token:
+        # The ATS board is checked separately by fetch_company_jobs, which records
+        # the authoritative active/no_openings outcome.
         refresh_hiring_status(db, company)
     elif company.careers_url:
+        record_opening_check(
+            company,
+            "careers_page",
+            company.careers_url,
+            "unparsed",
+            "Careers page linked from the site but no parsable vacancy data",
+        )
         refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
     else:
+        record_opening_check(
+            company,
+            "company_website",
+            page.get("url", url),
+            "page_checked",
+            "Homepage checked; no careers page or public vacancy listed",
+        )
         refresh_hiring_status(db, company, checked=True, unparsed_careers=False)
 
     _sync_technology_rows(db, company, techs, page.get("url", url))
@@ -391,6 +485,14 @@ def _record_source(db: Session, company: StartupCompany, source_type: str, url: 
 def fetch_company_jobs(db: Session, company: StartupCompany, limit: int = 30) -> dict:
     """Pull verified openings from the company's own ATS board."""
     if not company.ats_type or not company.ats_token:
+        record_opening_check(
+            company,
+            "ats_board",
+            company.careers_url or "",
+            "unparsed",
+            "No supported applicant tracking system detected",
+        )
+        db.flush()
         return {"ok": False, "reason": "no ATS detected", "created": 0}
     ats, token = company.ats_type, company.ats_token
     if ats == "greenhouse":
@@ -400,11 +502,25 @@ def fetch_company_jobs(db: Session, company: StartupCompany, limit: int = 30) ->
     elif ats == "ashby":
         result = fetch_ashby(token, limit=limit)
     else:
+        record_opening_check(
+            company,
+            f"{ats}_board",
+            _ats_board_url(company),
+            "unparsed",
+            f"Unsupported ATS '{ats}'",
+        )
         refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
         db.flush()
         return {"ok": False, "reason": f"unsupported ATS '{ats}'", "created": 0}
 
     if not result.ok:
+        record_opening_check(
+            company,
+            f"{ats}_board",
+            _ats_board_url(company),
+            "error",
+            f"Board fetch failed: {result.error[:200]}",
+        )
         refresh_hiring_status(db, company, checked=True, unparsed_careers=True)
         db.flush()
         return {"ok": False, "reason": result.error, "created": 0}
@@ -436,6 +552,15 @@ def fetch_company_jobs(db: Session, company: StartupCompany, limit: int = 30) ->
         company.last_researched_at = datetime.now(timezone.utc)
         if not company.careers_url and result.companies:
             company.careers_url = result.companies[0].careers_url
+    record_opening_check(
+        company,
+        f"{ats}_board",
+        _ats_board_url(company),
+        "active_job" if result.jobs else "no_openings",
+        f"{len(result.jobs)} active posting(s) returned by the official board"
+        if result.jobs
+        else "Official board reachable; no active postings returned",
+    )
     refresh_hiring_status(db, company, checked=True)
     db.flush()
     return {

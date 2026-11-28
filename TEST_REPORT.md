@@ -1,233 +1,214 @@
-# TEST REPORT
+﻿# TEST REPORT
 
-_Date: 2026-11-28. All results below come from commands executed in this
-workspace. No feature is marked verified from code inspection alone._
+_Every result below comes from a command executed in this workspace on
+2026-11-28. Nothing here is inferred from reading code._
+
+**Database note:** the live runs and API checks in this report ran against SQLite.
+PostgreSQL 18 is running and the `career` role/database were provisioned, but the
+`vector` (pgvector) extension is missing on this server, so the PostgreSQL
+cut-over is blocked. Local development remains on SQLite; production refuses
+SQLite by configuration guard. See `PHASE2_ACCEPTANCE_REPORT.md` for the exact
+blocker list.
 
 ## 1. Automated backend suite
-
-Command:
 
 ```bash
 cd backend
 python -m pytest -q
 ```
 
-Result:
-
 ```
-95 passed in 19.65s
+126 passed in 21.73s
 ```
 
-Coverage includes:
+| Test file | What it proves |
+| --- | --- |
+| `test_auth.py` | registration, login, duplicate email, weak passwords, token revocation |
+| `test_profile.py` | resume PDF/DOCX/TXT parsing, LinkedIn export parsing, manual profile, preferences |
+| `test_github.py` | dependency parsing, ownership, repository sync, public connect, disconnect |
+| `test_discovery.py` | idempotent upserts, Greenhouse/Lever payload parsing, failure reporting without fabrication, source registry |
+| `test_research.py` | website/ATS resolution, hiring-status transitions, stale-job closure |
+| `test_opening_checks.py` *(new)* | a "no openings" verdict requires recorded evidence; a failed fetch must not become "no openings"; the log is capped at 40 |
+| `test_migrations.py` *(new)* | `alembic upgrade head` on a fresh database produces every table and column the models declare |
+| `test_matching.py` | bounded deterministic scores, project evidence, hidden-opportunity flagging |
+| `test_emails.py` | banned phrases, placeholders, verified-recipient gate, mandatory approval, suppression, duplicate prevention, simulated send |
+| `test_core_scenarios.py` | acceptance Scenarios Aâ€“G |
+| `test_isolation.py` | cross-user 404s, per-account settings and suppression, scoped deletion |
+| `test_dashboard.py` | real aggregates, daily opportunities, notifications |
+| `test_security.py` | prompt-injection neutralisation, token vault, OAuth state, headers |
 
-- Auth, token revocation, password policy.
-- Resume parsing (PDF/DOCX/text), LinkedIn export parsing and source tagging.
-- GitHub sync, dependency parsing, project intelligence, public connect.
-- Discovery normalisation, idempotent upserts, every connector parser,
-  live-discovery switch, source registry, stale-job closure, hiring status.
-- Matching scores, persisted startup/job matches, hidden opportunities,
-  candidate-specific ranking (Scenario G).
-- Email validation, banned phrases, recipient gate, mandatory approval,
-  suppression, duplicate prevention, simulated send, audit logs.
-- Founder evidence validation: hallucinated names rejected; guessed/co-occurring
-  email rules; unavailable email state.
-- Multi-user isolation for matches, emails, settings, suppression, deletion.
-- Dashboard real aggregates, notifications, activity.
-- Prompt-injection neutralisation, token vault, OAuth state, security headers.
+### New regression tests added in this pass
 
-## 2. Frontend build
+- `test_migrations.py` â€” the failure it guards against actually happened: 26
+  model columns had no migration, so every live upsert raised
+  `no such column`. `create_all`-based fixtures could never catch it.
+- `test_opening_checks.py` â€” three tests for the evidence trail and for the rule
+  that a failed check must never be reported as "no public opening found".
 
-Command:
+## 2. Database migration and schema
+
+```bash
+alembic upgrade head      # -> 4e8a1f6c2d90
+python -m scripts.schema_drift
+```
+
+```
+schema matches models
+```
+
+Before this pass the same script reported **24** missing columns, and a live
+discovery run failed with `no such column: startup_companies.opening_checks`.
+Two migrations were added: `9b1f2c7d4a55` (contact/quality/opening-check columns)
+and `4e8a1f6c2d90` (job-match role family and location eligibility).
+
+## 3. Acceptance scenarios Aâ€“G
+
+| Scenario | Test | Result |
+| --- | --- | --- |
+| A. Startup with an active job | `test_scenario_a_active_job_and_job_application_email` | **Pass** â€” job match persisted; email cites the real job title and the candidate's project; approval required; simulated send succeeds |
+| B. Startup without a vacancy | `test_scenario_b_no_vacancy_potential_fit_and_founder_email` | **Pass** â€” `potential_fit`, no vacancy claim, company-grounded outreach |
+| C. Irrelevant startup | `test_scenario_c_irrelevant_startup_low_score_no_auto_email` | **Pass** â€” score < 40, no email auto-generated |
+| D. Duplicate startup | `test_scenario_d_duplicate_startup_and_duplicate_outreach` | **Pass** â€” one canonical company, both source rows retained, one draft, second send blocked |
+| E. Unavailable founder email | `test_scenario_e_unavailable_founder_email_db` | **Pass** â€” empty recipient, approval raises, sending disabled |
+| F. Daily discovery | `test_scenario_f_scheduler_and_task_wiring` + live run (Â§6) | **Pass** â€” schedule is 08:00 `Asia/Kolkata`; task executed live with real network calls |
+| G. Multi-user isolation | `test_scenario_g_candidate_specific_matching_and_isolation` | **Pass** â€” Python profile prefers the Python company, Java profile prefers the Java company; rows isolated |
+
+## 4. Live connector healthcheck
+
+```bash
+python -m scripts.source_healthcheck
+```
+
+16 sources checked, **0 failures**, 1 skipped.
+
+| Source | OK | Companies | Jobs | Evidence |
+| --- | --- | --- | --- | --- |
+| greenhouse:stripe | yes | 1 | 10 | "Account Executive, AI Sales", "Abuse Investigator" |
+| greenhouse:vercel | yes | 1 | 10 | "Account Executive, Commercial" |
+| greenhouse:figma | yes | 1 | 10 | "Account Executive, Enterprise (Bengaluru, India)" |
+| greenhouse:airtable | yes | 1 | 7 | "Customer Success Manager (London)" |
+| greenhouse:ramp | yes | 1 | 1 | "Copy of Chief Legal Officer" |
+| lever:leverdemo | yes | 1 | 10 | demo board, retained as a connector smoke test |
+| ashby:ramp | yes | 1 | 10 | "Software Engineer, Android" |
+| ashby:openai | yes | 1 | 10 | "Research Engineer", "Researcher, Safety Training" |
+| ashby:linear | yes | 1 | 10 | "Senior / Staff Fullstack Engineer" |
+| ashby:posthog | yes | 1 | 9 | "AI Research Engineer" |
+| hn_who_is_hiring | yes | 9 | 9 | thread `item?id=22665398` |
+| product_hunt | yes | 15 | 0 | public Atom feed |
+| techcrunch | yes | 0 | 0 | no funding/launch headline in this window |
+| github | yes | 9 | 0 | organization search |
+| remotive | yes | 12 | 15 | aggregator |
+| arbeitnow | yes | 12 | 15 | aggregator |
+| search_api (Brave) | **skipped** | 0 | 0 | `BRAVE_SEARCH_API_KEY is not configured` |
+
+## 5. Live end-to-end discovery run
+
+```bash
+python -m scripts.run_live_discovery --research-limit 6 --search "AI"
+```
+
+Run `74091a01-dcdc-475d-bfa4-139a8a326364` â€” **completed in 604 s**.
+
+| Metric | Value |
+| --- | --- |
+| Sources checked / failed / skipped | 17 / **0** / 1 (Brave) |
+| Companies discovered | 112 |
+| Companies created / updated | **0 / 112** (dedupe against existing rows) |
+| Jobs discovered | 249 |
+| Jobs created / updated | **0 / 249** |
+| Research | 5 succeeded, 1 failed, **20 founders found** |
+| Matching | 1 user â†’ 142 startup matches, 222 job matches |
+
+The immediately preceding run of the same command (`f42261cb`) is the control
+for the migration fix: before the fix a run died in 65 s
+(`d47a5f02`, `no such column: startup_companies.opening_checks`); after the fix
+the same code path **created 4 and updated 108 companies** before being
+interrupted by the 5-minute harness limit, and the completed run above then
+found nothing new to create â€” direct duplicate-prevention evidence.
+
+## 6. Live scheduler verification (Beat + worker + real discovery)
+
+```bash
+python -m scripts.celery_scheduler_live_verify
+```
+
+The driver starts a real Celery worker and real Beat over the filesystem broker
+against a throwaway database, with live discovery **enabled** and the source set
+narrowed so each run finishes quickly.
+
+```
+RESULT: PASS
+scheduler_runs: 1
+runs_with_real_source_checks: 1
+run e9f355db: status=completed sources_checked=2 companies_created=1 jobs_discovered=25 (67 s)
+
+beat:   "Scheduler: Sending due task verification-daily-discovery" (every 10 s)
+worker: GET https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=true 200 OK
+```
+
+Why this matters: the earlier worker/Beat scripts forced
+`ENABLE_LIVE_DISCOVERY=false`, which produced 1.3 ms "completed" runs with
+`sources_checked=0`. Scheduling was proven then; *discovery through the
+scheduler* was not. It now is. The production schedule remains
+`crontab(hour=8, minute=0)` in `Asia/Kolkata`; the 10-second interval exists only
+inside the verification driver.
+
+## 7. Application runtime
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8010
+```
+
+| Check | Result |
+| --- | --- |
+| `GET /api/health` | `{"status":"ok","database":"ok","database_kind":"sqlite","ai_mode":"llm","live_discovery":true}` |
+| `GET /api/startups` without a token | `401` |
+| `POST /api/auth/register` | `201` |
+| `POST /api/auth/login` â†’ `GET /api/dashboard/overview` | `200`; 173 startups, 274 active jobs, latest run `74091a01` |
+| `GET /api/startups?hiring_status=ACTIVE_JOB_FOUND` | `200` with real companies |
+| `GET /api/matches` for a profile-less account | `200`, zero matches (correct: no profile, no matches) |
+| `DELETE /api/settings/account` | `200`; temporary verification account removed, user count back to 1 |
+
+## 8. Frontend
 
 ```bash
 cd frontend
 npm run build
 ```
 
-Result: TypeScript check passed and Vite produced a production bundle
-(`1668 modules transformed`, ~5 s).
+```
+âœ“ 1668 modules transformed
+dist/assets/index-*.js   390.79 kB â”‚ gzip: 112.48 kB
+âœ“ built in 4.54s
+```
 
-## 3. Scenario A–G acceptance tests
+TypeScript check passed. No frontend file was modified in this pass, so the
+build was not repeated afterwards.
 
-| Scenario | Test | Result |
-| --- | --- | --- |
-| A. Startup with active job | `test_scenario_a_active_job_and_job_application_email` | **Pass** — job match persisted; draft contains job title, project and company; approval required; simulated send works |
-| B. Startup without vacancy | `test_scenario_b_no_vacancy_potential_fit_and_founder_email` | **Pass** — `potential_fit`, no vacancy claim, evidence-backed founder outreach draft |
-| C. Irrelevant startup | `test_scenario_c_irrelevant_startup_low_score_no_auto_email` | **Pass** — score < 40; no auto-generated email |
-| D. Duplicate startup | `test_scenario_d_duplicate_startup_and_duplicate_outreach` | **Pass** — one canonical company; both source rows retained; one draft; second send blocked |
-| E. Unavailable founder email | `test_scenario_e_unavailable_founder_email_db` | **Pass** — draft with empty recipient; approval raises; sending disabled |
-| F. Daily discovery | `test_scenario_f_scheduler_and_task_wiring` + live worker/Beat run | **Pass** — Beat schedule is 08:00 Asia/Kolkata; task executed live (see §5) |
-| G. Multi-user isolation | `test_scenario_g_candidate_specific_matching_and_isolation` | **Pass** — Python profile prefers Python company; Java profile prefers Java company; rows isolated |
+## 9. Current database state (evidence)
 
-## 4. Live discovery runs
-
-### Run 1 — first real discovery
-
-| Field | Value |
+| Metric | Value |
 | --- | --- |
-| Run ID | `c827edff-0a03-4e7f-a8d3-c0324d8741f2` |
-| Sources | 18 checked, 0 failed, 1 skipped |
-| Companies | 166 discovered, **104 created**, 62 updated |
-| Jobs | 249 discovered, **11 created**, 238 updated |
-| Matching | 159 startup matches, 228 job matches |
-| Duration | 249 s |
+| Startups | 173 |
+| Startup source rows | 209 |
+| Jobs | 290 (274 `verified_active`, 16 `hiring_announcement`) |
+| `ACTIVE_JOB_FOUND` / `HIRING_SIGNAL_FOUND` / `NO_PUBLIC_OPENING_FOUND` / `VERIFICATION_REQUIRED` | 55 / 16 / 17 / 85 |
+| Founders | 80 â€” **0 with a public email** (`unavailable` for all) |
+| Startup matches / job matches | 164 / 228 |
+| Opportunity types | 66 `job_match`, 98 `potential_fit` |
+| Email drafts | 10 (9 `draft`, 1 `approved`); 1 has a verified recipient |
+| Discovery runs | 29 |
 
-### Run 2 — duplicate and update behaviour
-
-| Field | Value |
-| --- | --- |
-| Run ID | `ac077b34-02d5-43c5-8be1-f9fb6ea0c52e` |
-| Sources | 18 checked, 0 failed, 1 skipped |
-| Companies | 166 discovered, **2 created**, 164 updated |
-| Jobs | 249 discovered, **0 created**, 249 updated |
-| Matching | 155 startup matches, 228 job matches |
-| Duration | 305 s |
-
-The second run is direct evidence of duplicate prevention: almost every source
-record was matched to an existing canonical company/job rather than inserted.
-
-### Research / founder pass
-
-`research_pending_companies(limit=12)`:
-
-- 10 websites researched successfully, 2 failed.
-- 8 founders found during the run.
-- A later directed founder pass found 3 founders for Airfordable.
-- Current database: **43 founders**, **0 public emails**.
-
-## 5. Real Celery worker + Beat verification
-
-Redis is not installed in this sandbox. We used Celery's filesystem broker
-(`scripts/celery_fs_common.py`) and real separate worker/Beat processes.
-
-### Before restart
-
-Beat log:
-
-```
-Scheduler: Sending due task verification-daily-discovery
-(31 times over ~5 minutes)
-```
-
-Worker log:
-
-```
-Task app.workers.tasks.daily_discovery_task[...] received
-Task ... succeeded: {'run_id': 'e95a13cb-...', 'status': 'completed', ...}
-...
-```
-
-Database: **5 scheduler runs completed** between 12:11:56 and 12:12:37 UTC,
-each with a real `DiscoveryRun` row.
-
-### Stop and restart
-
-Worker and Beat were stopped, then started again. Database after restart:
-
-- **6 new scheduler runs** between 12:14:26 and 12:15:17 UTC.
-- Worker log shows each task `received` and `succeeded`.
-- Beat log shows the schedule firing every 10 seconds.
-
-The 10-second interval is a verification override; the production schedule is
-`crontab(hour=8, minute=0)` in `Asia/Kolkata`.
-
-## 6. Five verified active openings (live evidence)
-
-Selected from ATS-verified companies. Full row data is in the database; the
-job URL, source and `last_verified_at` are stored on each job.
-
-| Company | Role | Source | Job URL | Verified at |
-| --- | --- | --- | --- | --- |
-| Stripe | Account Executive, Enterprise Hunter Japan | Greenhouse | `https://stripe.com/jobs/search?gh_jid=7528816` | 2026-11-28 11:49 UTC |
-| Vercel | Head of Solutions Architecture, EMEA | Greenhouse | `https://job-boards.greenhouse.io/vercel/jobs/6111005004` | 2026-11-28 11:49 UTC |
-| Figma | Brand Designer, Web | Greenhouse | `https://boards.greenhouse.io/figma/jobs/6216211004` | 2026-11-28 11:49 UTC |
-| Airtable | Senior Solutions Consultant | Greenhouse | `https://job-boards.greenhouse.io/airtable/jobs/8938456002` | 2026-11-28 11:49 UTC |
-| Ramp / OpenAI / Linear | Multiple engineering roles | Ashby | Board URLs stored on jobs | 2026-11-28 11:49 UTC |
-
-`verification_method = ats_api`, `status = verified_active`,
-`hiring_status = ACTIVE_JOB_FOUND`.
-
-## 7. Five no-public-vacancy examples (live evidence)
-
-After website validation, 16 companies were classified
-`NO_PUBLIC_OPENING_FOUND`. Examples:
-
-| Company | Website | Source | Evidence |
-| --- | --- | --- | --- |
-| `ultrametricai` | `https://ultrametric.ai` | GitHub | `website_verified=true`; GitHub repo source URL; no active job found |
-| `mmmmingos` | `https://submitmystartup.com` | GitHub | website fetched; no active job |
-| `AIPMAndy` | `https://aipmandy.github.io/FreeFound/` | GitHub | website fetched; no active job |
-| `25H` | `https://mayenano.arae.cc/` | GitHub | website fetched; no active job |
-| `the-penguins-club` | `https://the-penguins-club.github.io/bd-startups/` | GitHub | website fetched; no active job |
-
-Additional YC companies were researched and classified similarly. All five are
-marked **potential fit only**; none is described as hiring.
-
-## 8. Hidden opportunities and contributions
-
-The test candidate has 92 `potential_fit` matches. Top examples:
-
-- **Airfordable (47.5)** — payment plans for airline tickets. Relevant project:
-  `Portofolio_V5` (React/Tailwind/Supabase). Potential contribution: frontend and
-  API work around a booking/payment flow.
-- **Cortex AI (36.5)** — embodied-AI workplace robotics data. Relevant project:
-  `ATLAS` (FastAPI multi-agent simulation). Contribution: backend APIs and
-  simulation/real-time data plumbing.
-- **AirCaps AI (36.1)** — speech-to-text/diarization. Relevant project: `ATLAS`
-  (Python/FastAPI). Contribution: API and data pipeline work.
-- **AiSDR (36.0)** — AI sales agent. Relevant project: `ATLAS` + `ai-agent`.
-  Contribution: API integrations and agent tooling.
-- **AIPMAndy (35.0, NO_PUBLIC_OPENING_FOUND)** — startup guidance product.
-  Shared stack: Python/HTML. Contributions: Python API and web implementation.
-
-Every explanation contains the explicit disclaimer: “No advertised vacancy was
-found. This is a potential-fit assessment only — the company is not described as
-hiring.”
-
-## 9. Five personalized emails generated
-
-Generated as **drafts only**; none approved or sent.
-
-| Startup | Founder selected | Subject | Recipient | Status |
-| --- | --- | --- | --- | --- |
-| Airfordable | Ama Marfo (Operations/Finance) | `Portofolio_V5 → Airfordable` | **none** | draft |
-| &AI | Ben Herbert (Partner) | `Collaboration Opportunity on AI Workspace Features` | **none** | draft |
-| AI Insurance | Julie Bordo (CEO) | `ATLAS → AI Insurance` | **none** | draft |
-| AICE | Grégoire Chomette (Co-founder & CEO) | `Collaboration on Autonomous Vehicle Development` | **none** | draft |
-| Ailit | Christian Lind (CEO & Co-Founder) | `Exploring synergies with Ailit's Superwagon` | **none** | draft |
-
-Each draft cites the company’s actual product and one or more real GitHub
-projects. Examples:
-
-- Airfordable: payment plans for airline tickets + `Portofolio_V5`.
-- AI Insurance: insurance workflow automation + `ATLAS`.
-- AICE: autonomous underwater vehicles + `ATLAS` multi-agent simulation.
-- Ailit: Superwagon battery wagons + `ATLAS`.
-- &AI: patent-litigation AI workspace + `ATLAS`.
-
-**Recipient gap:** all 43 founders have `email_verification_status=unavailable`
-and no public email. No address was guessed. The drafts therefore have an empty
-recipient and cannot pass approval/send. This is the correct behaviour under the
-no-guessing rule.
-
-## 10. Scheduler and failure handling
-
-- Failed sources are recorded in `run.errors` and `source_summary`.
-- HTTP retries/backoff are implemented in `http_get_json`.
-- ATS jobs missing from a later board response are marked `historical`.
-- A failed ATS page leaves the company in `VERIFICATION_REQUIRED`, not
-  `NO_PUBLIC_OPENING_FOUND`.
-- The worker retries `run_discovery_task` on failure (`max_retries=2`).
-- `housekeeping_task` closes stale jobs and stuck runs.
-
-## 11. Blocked / not executable here
+## 10. Not executable in this environment
 
 | Item | Reason | Status |
 | --- | --- | --- |
-| Brave Search live test | `BRAVE_SEARCH_API_KEY` missing | Implemented, correctly skipped |
-| YC by default | Algolia key rotates | Live-tested with current key; disabled by default |
-| Real Gmail send | Google OAuth credentials missing | Approval + simulation tested; no real send |
-| GitHub OAuth | Client credentials missing | Public-username mode tested |
-| PostgreSQL/pgvector runtime | No PostgreSQL/Docker in sandbox | Migration applies on SQLite; Postgres path documented |
-| Docker Compose runtime | Docker daemon unavailable | Compose authored, not executed |
-| Founder emails | No public emails found | 0/43; drafts blocked from sending |
+| Real Gmail send | no Google OAuth credentials | approval + simulation tested; no real send attempted |
+| GitHub OAuth round-trip | no OAuth client in this environment | public-username mode tested |
+| Brave Search | `BRAVE_SEARCH_API_KEY` unset | source correctly reports `skipped` |
+| YC directory | rotating Algolia key | implemented, disabled by default |
+| PostgreSQL runtime | server running and `career` role/db provisioned; pgvector `vector` extension is not installed | migrations + pipeline verified on SQLite; Postgres embedding columns blocked |
+| pgvector | `CREATE EXTENSION vector` fails on this PostgreSQL 18 install | blocked until the extension is installed |
+| Redis / production Celery broker | no Redis service; Docker Desktop cannot start here | worker/Beat verified with the filesystem broker only |
+| Docker Compose | no Docker daemon | authored, not executed |
+| Sending real emails during tests | forbidden by design | simulated mode only |

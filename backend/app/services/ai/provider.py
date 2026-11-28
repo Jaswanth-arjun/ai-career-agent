@@ -70,14 +70,18 @@ class HeuristicProvider(BaseProvider):
 
 
 class LLMProvider(BaseProvider):
-    name = "openai"
+    """Any OpenAI-compatible endpoint (Bynara by default, OpenAI as fallback)."""
+
+    name = "llm"
 
     def __init__(self) -> None:
         from openai import OpenAI
 
-        kwargs: dict[str, Any] = {"api_key": settings.openai_api_key, "timeout": settings.ai_timeout_seconds}
-        if settings.openai_base_url:
-            kwargs["base_url"] = settings.openai_base_url
+        self.name = settings.ai_provider
+        self.model = settings.ai_model
+        kwargs: dict[str, Any] = {"api_key": settings.ai_api_key, "timeout": settings.ai_timeout_seconds}
+        if settings.ai_base_url:
+            kwargs["base_url"] = settings.ai_base_url
         self._client = OpenAI(**kwargs)
 
     def _fallback_result(self, fallback, error: str) -> AIResult:
@@ -88,51 +92,69 @@ class LLMProvider(BaseProvider):
             data = {}
         return AIResult(data=data, mode="heuristic", model="heuristic-rules-v1", error=error)
 
+    def _chat(self, system: str, user: str, temperature: float, json_mode: bool):
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        return self._client.chat.completions.create(**kwargs)
+
     def structured(self, system, user, fallback, temperature=0.2) -> AIResult:
         try:
-            resp = self._client.chat.completions.create(
-                model=settings.openai_model,
-                temperature=temperature,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            )
+            try:
+                resp = self._chat(system, user, temperature, json_mode=True)
+            except Exception as exc:
+                # Some OpenAI-compatible gateways reject response_format; retry
+                # once without it rather than losing the model entirely.
+                text = str(exc).lower()
+                if "response_format" in text or "json_object" in text or "unsupported" in text:
+                    resp = self._chat(system, user, temperature, json_mode=False)
+                else:
+                    raise
             content = resp.choices[0].message.content or ""
             data = parse_json_loose(content)
             if not data:
                 return self._fallback_result(fallback, "model returned no parseable JSON")
-            return AIResult(data=data, mode="llm", model=settings.openai_model)
+            return AIResult(data=data, mode="llm", model=self.model)
         except Exception as exc:
             logger.warning("LLM structured call failed, using heuristics: %s", exc)
             return self._fallback_result(fallback, str(exc)[:400])
 
     def text(self, system, user, temperature=0.6) -> tuple[str, str, str]:
         try:
-            resp = self._client.chat.completions.create(
-                model=settings.openai_model,
-                temperature=temperature,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            )
+            resp = self._chat(system, user, temperature, json_mode=False)
             content = (resp.choices[0].message.content or "").strip()
             if content:
-                return content, "llm", settings.openai_model
+                return content, "llm", self.model
             return "", "heuristic", "heuristic-rules-v1"
         except Exception as exc:
             logger.warning("LLM text call failed: %s", exc)
             return "", "heuristic", "heuristic-rules-v1"
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        if not settings.ai_embeddings_available:
+            # Never degrade quietly: say once, and note what to set to fix it.
+            global _embedding_warning_emitted
+            if not _embedding_warning_emitted:
+                logger.warning(
+                    "Embeddings: local feature hashing in use (%s). Matching still "
+                    "works, but vectors are not model embeddings.",
+                    settings.ai_embeddings_mode,
+                )
+                _embedding_warning_emitted = True
+            return [hashing_embedding(t) for t in texts], "heuristic"
         try:
             out: list[list[float]] = []
             batch = 64
             for i in range(0, len(texts), batch):
                 chunk = [t[:8000] if t else " " for t in texts[i : i + batch]]
-                resp = self._client.embeddings.create(model=settings.openai_embedding_model, input=chunk)
+                resp = self._client.embeddings.create(model=settings.ai_embedding_model, input=chunk)
                 out.extend([list(d.embedding) for d in resp.data])
             return out, "llm"
         except Exception as exc:
@@ -141,6 +163,7 @@ class LLMProvider(BaseProvider):
 
 
 _provider: BaseProvider | None = None
+_embedding_warning_emitted = False
 
 
 def get_provider() -> BaseProvider:
@@ -150,14 +173,15 @@ def get_provider() -> BaseProvider:
     if settings.llm_configured:
         try:
             _provider = LLMProvider()
-            logger.info("AI provider: OpenAI (%s)", settings.openai_model)
+            logger.info("AI provider: %s (%s) via %s", settings.ai_provider, settings.ai_model, settings.ai_base_url or "default endpoint")
+            logger.info("Embeddings: %s", settings.ai_embeddings_mode)
             return _provider
         except Exception as exc:  # pragma: no cover
-            logger.error("Failed to initialise OpenAI provider: %s", exc)
+            logger.error("Failed to initialise %s provider: %s", settings.ai_provider, exc)
     if not settings.allow_heuristic_ai_fallback:
         raise RuntimeError("No AI provider configured and heuristic fallback is disabled")
     _provider = HeuristicProvider()
-    logger.info("AI provider: deterministic heuristics (no OPENAI_API_KEY configured)")
+    logger.info("AI provider: deterministic heuristics (no BYNARA_API_KEY or OPENAI_API_KEY configured)")
     return _provider
 
 

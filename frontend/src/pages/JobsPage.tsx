@@ -3,7 +3,7 @@ import { Briefcase, ExternalLink, Mail, MapPin, Search, ShieldCheck } from "luci
 import { useApi } from "../hooks/useApi";
 import { errorMessage, get, post } from "../lib/api";
 import { useToast } from "../context/ToastContext";
-import { cn, formatDate, prettyStatus, relativeTime, scoreTone, statusTone } from "../lib/format";
+import { cn, formatDate, prettyStatus, qualityTone, QUALITY_LABELS, recommendationTone, RECOMMENDATION_LABELS, relativeTime, scoreTone, statusTone } from "../lib/format";
 import { useNavigate } from "react-router-dom";
 import {
   Badge,
@@ -24,6 +24,7 @@ export default function JobsPage() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("verified_active");
   const [remote, setRemote] = useState("any");
+  const [recommendation, setRecommendation] = useState("recommended");
   const [matchedOnly, setMatchedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<any | null>(null);
@@ -36,11 +37,12 @@ export default function JobsPage() {
         q: q || undefined,
         status: status || undefined,
         remote: remote === "any" ? undefined : remote === "remote",
+        recommendation,
         matched_only: matchedOnly || undefined,
         page,
         page_size: 20,
       }),
-    [q, status, remote, matchedOnly, page],
+    [q, status, remote, recommendation, matchedOnly, page],
   );
 
   const openDetail = async (id: string) => {
@@ -111,6 +113,23 @@ export default function JobsPage() {
                 <option value="any">Any</option>
                 <option value="remote">Remote only</option>
                 <option value="onsite">On-site / hybrid</option>
+              </select>
+            </Field>
+          </div>
+          <div className="w-full lg:w-56">
+            <Field label="Fresher relevance">
+              <select
+                className="input"
+                value={recommendation}
+                onChange={(e) => {
+                  setRecommendation(e.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="recommended">Recommended only</option>
+                <option value="caution">Recommended + caution</option>
+                <option value="all">All roles</option>
+                <option value="rejected">Rejected (why not)</option>
               </select>
             </Field>
           </div>
@@ -192,6 +211,67 @@ export default function JobsPage() {
                   ))}
                 </div>
 
+                {job.match && (
+                  <div className="rounded-xl border border-ink-700/60 bg-ink-850/40 p-2.5 text-[11px]">
+                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                      <span className={cn("rounded-full border px-2 py-0.5", recommendationTone(job.match.recommendation_status))}>
+                        {RECOMMENDATION_LABELS[job.match.recommendation_status] || job.match.recommendation_status}
+                      </span>
+                      <span className={cn("rounded-full border px-2 py-0.5", qualityTone(job.match.quality_tier))}>
+                        {QUALITY_LABELS[job.match.quality_tier] || job.match.quality_tier}
+                      </span>
+                      <span className="rounded-full bg-ink-800 px-2 py-0.5 capitalize">
+                        {job.match.role_family?.replace("_", " ")}
+                      </span>
+                      <span className="rounded-full bg-ink-800 px-2 py-0.5 capitalize">
+                        {job.match.seniority_level?.replace("_", " ")}
+                      </span>
+                      <span className="rounded-full bg-ink-800 px-2 py-0.5">
+                        {job.match.required_experience_years != null
+                          ? `${job.match.required_experience_years}+ yrs`
+                          : "experience not stated"}
+                      </span>
+                      <span className={cn(
+                        "rounded-full border px-2 py-0.5",
+                        job.match.graduation_eligible === true
+                          ? "border-emerald-500/30 text-emerald-300"
+                          : job.match.graduation_eligible === false
+                            ? "border-rose-500/30 text-rose-300"
+                            : "border-slate-500/30 text-slate-400",
+                      )}>
+                        {job.match.graduation_eligible === true
+                          ? "2027 eligible"
+                          : job.match.graduation_eligible === false
+                            ? "graduation mismatch"
+                            : "graduation not stated"}
+                      </span>
+                      <span className="rounded-full bg-ink-800 px-2 py-0.5 capitalize">
+                        {job.match.employment_category?.replace("_", " ")}
+                      </span>
+                    </div>
+                    <p className="text-slate-400">
+                      <span className="text-slate-300">Experience requirement:</span>{" "}
+                      {job.experience_required || "not stated"}
+                    </p>
+                    <p className="text-slate-400">
+                      <span className="text-slate-300">Graduation eligibility:</span>{" "}
+                      {job.graduation_eligibility || "not stated"}
+                    </p>
+                    <p className="text-slate-400">
+                      <span className="text-slate-300">Location:</span>{" "}
+                      {job.match.location_eligible ? "compatible" : "not a preferred location"}
+                    </p>
+                    <ul className="mt-1 space-y-0.5 text-slate-400">
+                      {(job.match.recommendation_status === "rejected"
+                        ? job.match.rejection_reasons
+                        : job.match.recommendation_reasons
+                      )?.slice(0, 4).map((reason: string) => (
+                        <li key={reason}>• {reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-ink-700/60 pt-3">
                   <Button size="sm" variant="secondary" onClick={() => openDetail(job.id)} loading={loadingDetail && detail?.id !== job.id}>
                     View role
@@ -239,8 +319,26 @@ export default function JobsPage() {
             </div>
             {detail.match && (
               <div className="rounded-xl border border-brand-500/30 bg-brand-500/5 p-3 text-xs text-brand-100">
-                <p className="font-semibold">Match: {Math.round(detail.match.score)}%</p>
+                <p className="font-semibold">
+                  Match: {Math.round(detail.match.score)}% ·{" "}
+                  {RECOMMENDATION_LABELS[detail.match.recommendation_status] || detail.match.recommendation_status} ·{" "}
+                  {QUALITY_LABELS[detail.match.quality_tier] || detail.match.quality_tier}
+                </p>
                 <p className="mt-1 whitespace-pre-line text-slate-300">{detail.match.explanation}</p>
+                <div className="mt-2 space-y-1 text-slate-300">
+                  <p>Experience requirement: {detail.experience_required || "not stated"}</p>
+                  <p>Graduation eligibility: {detail.graduation_eligibility || "not stated"}</p>
+                  <p>
+                    Role family: {detail.match.role_family} · seniority: {detail.match.seniority_level} ·{" "}
+                    employment: {detail.match.employment_category}
+                  </p>
+                  {(detail.match.recommendation_status === "rejected"
+                    ? detail.match.rejection_reasons
+                    : detail.match.recommendation_reasons
+                  )?.map((reason: string) => (
+                    <p key={reason}>• {reason}</p>
+                  ))}
+                </div>
               </div>
             )}
             <div>

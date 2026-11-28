@@ -236,4 +236,5 @@ def test_founder_discovery_rejects_hallucinations_and_guesses(db, monkeypatch):
     john = next(f for f in company.founders if f.name == "John Smith")
     assert john.public_email == ""
     assert john.email_verification_status == "unavailable"
-    assert john.verified is True
+    assert john.verification_status in {"VERIFIED", "PARTIALLY_VERIFIED"}
+    assert john.evidence_url

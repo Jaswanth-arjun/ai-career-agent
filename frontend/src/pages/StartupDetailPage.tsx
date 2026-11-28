@@ -210,6 +210,33 @@ export default function StartupDetailPage() {
             </div>
           </div>
         )}
+
+        {data.opening_checks?.length > 0 && (
+          <div className="mt-3 border-t border-ink-700/60 pt-3">
+            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              No-opening verification checks
+            </p>
+            <div className="space-y-1">
+              {data.opening_checks.slice(-6).reverse().map((check: any, index: number) => (
+                <div key={`${check.source}-${check.checked_at}-${index}`} className="rounded-lg bg-ink-850/50 px-2.5 py-1.5 text-[10px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-300">{check.source}</span>
+                    <span className="rounded-full border border-ink-600 px-1.5 py-0.5 text-slate-400">
+                      {check.outcome}
+                    </span>
+                    <span className="text-slate-500">{formatDate(check.checked_at, true)}</span>
+                  </div>
+                  {check.detail && <p className="mt-0.5 text-slate-500">{check.detail}</p>}
+                  {check.url && (
+                    <a href={check.url} target="_blank" rel="noreferrer" className="truncate text-brand-300">
+                      {check.url}
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-3">
@@ -385,6 +412,12 @@ export default function StartupDetailPage() {
             />
           ) : (
             <div className="space-y-2">
+              {founders.length === 0 && data.founder_discovery_status === "NOT_FOUND" && (
+                <p className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+                  Founder discovery checked this company's public pages and found no founder
+                  information (NOT_FOUND). No names were generated to fill the gap.
+                </p>
+              )}
               {founders.map((f) => (
                 <div key={f.id} className="flex items-center gap-3 rounded-xl border border-ink-700/70 px-3 py-2.5">
                   <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink-800 text-xs font-bold text-brand-300">
@@ -392,10 +425,26 @@ export default function StartupDetailPage() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium text-slate-100">{f.name}</p>
-                    <p className="truncate text-xs text-slate-500">{f.designation}</p>
+                    <p className="truncate text-xs text-slate-500">
+                      {f.designation}
+                      <span className="ml-1.5 text-[9px] uppercase tracking-wide text-slate-500">
+                        · {(f.verification_status || "UNVERIFIED").replace("_", " ")}
+                      </span>
+                    </p>
                     <p className="truncate text-[10px] text-slate-600">
                       {f.email_available ? f.public_email : "No public email — you can add a personally verified one"}
                     </p>
+                    {f.evidence_url && (
+                      <a
+                        href={f.evidence_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="truncate text-[10px] text-brand-300 hover:text-brand-200"
+                        title={f.evidence_excerpt || ""}
+                      >
+                        {f.evidence_url.replace(/^https?:\/\//, "").slice(0, 46)}
+                      </a>
+                    )}
                   </div>
                   {f.email_available && <BadgeCheck className="h-4 w-4 text-emerald-400" />}
                   <Button

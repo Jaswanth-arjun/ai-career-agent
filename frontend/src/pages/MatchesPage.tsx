@@ -18,12 +18,14 @@ export default function MatchesPage() {
   const toast = useToast();
   const [type, setType] = useState("all");
   const [minScore, setMinScore] = useState(20);
+  const [quality, setQuality] = useState("moderate");
+  const [recommendedOnly, setRecommendedOnly] = useState(true);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
   const { data, loading, error, reload } = useApi<any>(
-    () => get("/matches", { type, min_score: minScore, status: status || undefined }),
-    [type, minScore, status],
+    () => get("/matches", { type, min_score: minScore, quality, recommended_only: recommendedOnly, status: status || undefined }),
+    [type, minScore, quality, recommendedOnly, status],
   );
 
   const recalculate = async () => {
@@ -87,6 +89,25 @@ export default function MatchesPage() {
             <option value="contacted">Contacted</option>
             <option value="dismissed">Dismissed</option>
           </select>
+          <label className="flex items-center gap-2">
+            Fit quality
+            <select className="input h-8 w-36 py-1 text-xs" value={quality} onChange={(e) => setQuality(e.target.value)}>
+              <option value="moderate">Moderate or better</option>
+              <option value="strong">Strong or better</option>
+              <option value="excellent">Excellent only</option>
+              <option value="weak">Include weak</option>
+              <option value="not_relevant">Everything</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={recommendedOnly}
+              onChange={(e) => setRecommendedOnly(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-ink-600 bg-ink-900"
+            />
+            Fresher-relevant jobs only
+          </label>
         </div>
       </div>
 

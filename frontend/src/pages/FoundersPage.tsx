@@ -4,7 +4,7 @@ import { BadgeCheck, Mail, MailX, Search, ShieldQuestion, UserPlus, Users } from
 import { useApi } from "../hooks/useApi";
 import { errorMessage, get, post } from "../lib/api";
 import { useToast } from "../context/ToastContext";
-import { cn, prettyStatus } from "../lib/format";
+import { cn, contactTone, CONTACT_STATUS_LABELS, prettyStatus } from "../lib/format";
 import {
   Badge,
   Button,
@@ -16,6 +16,12 @@ import {
   PageHeader,
   SkeletonCards,
 } from "../components/ui";
+
+const VERIFICATION_TONE: Record<string, string> = {
+  VERIFIED: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+  PARTIALLY_VERIFIED: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  UNVERIFIED: "border-slate-600/60 bg-ink-800 text-slate-400",
+};
 
 export default function FoundersPage() {
   const toast = useToast();
@@ -112,7 +118,18 @@ export default function FoundersPage() {
                     {f.name?.slice(0, 2).toUpperCase()}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-slate-100">{f.name}</p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-sm font-semibold text-slate-100">{f.name}</p>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] uppercase tracking-wide",
+                          VERIFICATION_TONE[f.verification_status] || VERIFICATION_TONE.UNVERIFIED,
+                        )}
+                        title={`Identity evidence: ${f.evidence_url || "none recorded"}`}
+                      >
+                        {(f.verification_status || "UNVERIFIED").replace("_", " ")}
+                      </span>
+                    </div>
                     <p className="truncate text-xs text-slate-500">{f.designation}</p>
                     {f.startup && (
                       <Link to={`/startups/${f.startup_id}`} className="truncate text-[11px] text-brand-300 hover:text-brand-200">
@@ -128,6 +145,11 @@ export default function FoundersPage() {
                 </div>
 
                 <div className="rounded-xl border border-ink-700/60 px-3 py-2">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", contactTone(f.contact_status))}>
+                      {CONTACT_STATUS_LABELS[f.contact_status] || f.contact_status}
+                    </span>
+                  </div>
                   {f.email_available ? (
                     <>
                       <p className="truncate text-xs text-slate-200">{f.public_email}</p>
@@ -137,9 +159,44 @@ export default function FoundersPage() {
                     </>
                   ) : (
                     <p className="text-[11px] text-slate-500">
-                      No public address. If you verified one yourself, add it with its source URL.
+                      {f.unverified_email
+                        ? `Publicly seen but association unverified: ${f.unverified_email}`
+                        : "No verified public email. Use a legitimate fallback channel below."}
                     </p>
                   )}
+                  <div className="mt-1.5 flex flex-wrap gap-2 text-[10px]">
+                    {(f.contact_form_url || f.contact_page_url) && (
+                      <a
+                        href={f.contact_form_url || f.contact_page_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-brand-300 hover:text-brand-200"
+                      >
+                        Open contact page
+                      </a>
+                    )}
+                    {f.public_profile_url && (
+                      <a
+                        href={f.public_profile_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-brand-300 hover:text-brand-200"
+                      >
+                        Professional profile
+                      </a>
+                    )}
+                    {(f.evidence_url || f.source_urls?.length > 0) && (
+                      <a
+                        href={f.evidence_url || f.source_urls[0]}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-slate-500 hover:text-slate-300"
+                        title={f.evidence_excerpt || "Source page for this founder"}
+                      >
+                        Evidence
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 <div className="mt-auto flex flex-wrap gap-2">
@@ -148,9 +205,8 @@ export default function FoundersPage() {
                     icon={Mail}
                     onClick={() => draft(f)}
                     loading={busy === `email-${f.id}`}
-                    disabled={!f.email_available}
                   >
-                    Draft email
+                    Draft outreach
                   </Button>
                   <Button size="sm" variant="outline" icon={UserPlus} onClick={() => setConfirming(f)}>
                     {f.email_available ? "Update email" : "Add email"}

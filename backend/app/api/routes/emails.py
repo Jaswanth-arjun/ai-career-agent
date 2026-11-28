@@ -14,7 +14,7 @@ from app.models import EmailDraft, EmailLog, StartupCompany, User
 from app.schemas.requests import BatchApproveRequest, EmailGenerateRequest, EmailUpdateRequest
 from app.services import audit
 from app.services.emails import approve_email, generate_email, is_suppressed, validate_email
-from app.services.gmail import GmailError, send_draft
+from app.services.gmail import GmailError, save_gmail_draft, send_draft
 from app.services.notifications import push_notifications
 from app.services.serializers import email_out
 
@@ -211,6 +211,41 @@ def batch_approve(
     audit.log_event(db, user.id, "email.batch_approve", "email_draft", meta={"approved": len(approved)})
     db.commit()
     return {"approved": approved, "skipped": skipped, "message": f"{len(approved)} draft(s) approved"}
+
+
+@router.post("/{draft_id}/save-gmail-draft")
+def save_draft_endpoint(draft_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    draft = db.get(EmailDraft, draft_id)
+    if draft is None or draft.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Email draft not found")
+    if draft.status == "sent":
+        raise HTTPException(status_code=400, detail="This email has already been sent")
+    if not draft.recipient_email:
+        fallback = draft.contact_form_url or draft.contact_page_url or draft.professional_profile_url
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No verified recipient email. Use the company contact channel instead: "
+                + (fallback or "none available")
+            ),
+        )
+    try:
+        result = save_gmail_draft(db, user, draft)
+    except GmailError as exc:
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit.log_event(db, user.id, "email.save_gmail_draft", "email_draft", draft.id, meta=result)
+    db.commit()
+    db.refresh(draft)
+    return {
+        "draft": email_out(draft),
+        "simulated": result.get("simulated", False),
+        "message": (
+            "Simulated Gmail draft recorded (no Gmail account connected)"
+            if result.get("simulated")
+            else "Saved as a Gmail draft — nothing was sent"
+        ),
+    }
 
 
 @router.post("/{draft_id}/send")

@@ -9,12 +9,13 @@ import { Button, EmptyState, ErrorState, PageHeader, SkeletonCards } from "../co
 
 export default function HiddenOpportunitiesPage() {
   const toast = useToast();
-  const [minScore, setMinScore] = useState(40);
+  const [minScore, setMinScore] = useState(30);
+  const [quality, setQuality] = useState("moderate");
   const [busy, setBusy] = useState(false);
 
   const { data, loading, error, reload } = useApi<any>(
-    () => get("/matches/hidden-opportunities", { min_score: minScore }),
-    [minScore],
+    () => get("/matches/hidden-opportunities", { min_score: minScore, quality }),
+    [minScore, quality],
   );
 
   const recalculate = async () => {
@@ -62,6 +63,16 @@ export default function HiddenOpportunitiesPage() {
           className="accent-brand-500"
         />
         <span className="w-8 text-slate-200">{minScore}</span>
+      </label>
+
+      <label className="flex items-center gap-2 text-xs text-slate-400">
+        Evidence quality
+        <select className="input h-8 w-48 py-1 text-xs" value={quality} onChange={(e) => setQuality(e.target.value)}>
+          <option value="moderate">Moderate or better</option>
+          <option value="strong">Strong or better</option>
+          <option value="excellent">Excellent only</option>
+          <option value="weak">Include weak</option>
+        </select>
       </label>
 
       {loading && !data ? (

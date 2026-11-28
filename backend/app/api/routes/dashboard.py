@@ -175,12 +175,14 @@ def overview(user: User = Depends(get_current_user), db: Session = Depends(get_d
         ],
         "ai": {
             "mode": "llm" if settings.llm_configured else "heuristic",
-            "model": settings.openai_model if settings.llm_configured else "deterministic rules",
+            "model": settings.ai_model if settings.llm_configured else "deterministic rules",
+                "provider": settings.ai_provider,
+                "embeddings": settings.ai_embeddings_mode,
             "embeddings": "openai" if settings.llm_configured else "local hashing (offline)",
             "note": (
                 "LLM extraction, reasoning and email writing are active."
                 if settings.llm_configured
-                else "No OPENAI_API_KEY configured: extraction and emails use the deterministic rules engine. "
+                else "No BYNARA_API_KEY or OPENAI_API_KEY configured: extraction and emails use the deterministic rules engine. "
                 "Nothing is presented as model output."
             ),
         },

@@ -36,7 +36,7 @@ from app.services.founders import discover_founders
 from app.services.matching import recalculate_for_user
 from app.services.notifications import push_notifications
 from app.services.research import fetch_company_jobs, research_startup
-from app.services.status import refresh_hiring_status
+from app.services.status import record_opening_check, refresh_hiring_status
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +233,14 @@ def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> di
                 seen_company_keys[company_data.name.lower()] = company
                 touched[company.id] = company
                 totals["companies_created" if created else "companies_updated"] += 1
+                if result.ok and base_name in {"greenhouse", "lever", "ashby"} and not result.jobs:
+                    record_opening_check(
+                        company,
+                        f"{base_name}_board",
+                        company_data.source_url,
+                        "no_openings",
+                        f"{base_name} board reachable; no active postings returned",
+                    )
             except Exception as exc:
                 logger.warning("company upsert failed for %s: %s", company_data.name, exc)
                 totals["errors"].append(f"company {company_data.name}: {str(exc)[:160]}")
@@ -260,6 +268,30 @@ def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> di
                 _, created_job = upsert_job(db, job_data, startup)
                 touched[startup.id] = startup
                 totals["jobs_created" if created_job else "jobs_updated"] += 1
+                if job_data.source == "hn_who_is_hiring":
+                    record_opening_check(
+                        startup,
+                        "hn_who_is_hiring",
+                        job_data.source_url,
+                        "hiring_signal",
+                        "Public Hacker News hiring announcement; not a verified vacancy",
+                    )
+                elif job_data.source in {"greenhouse", "lever", "ashby"} and job_data.status == "verified_active":
+                    record_opening_check(
+                        startup,
+                        f"{job_data.source}_board",
+                        job_data.source_url,
+                        "active_job",
+                        f"Official {job_data.source} board returned an active posting",
+                    )
+                elif job_data.source in {"remotive", "arbeitnow", "product_hunt", "github", "search_api", "yc_directory"}:
+                    record_opening_check(
+                        startup,
+                        job_data.source,
+                        job_data.source_url,
+                        "active_job" if job_data.status == "verified_active" else "page_checked",
+                        f"Listing from {job_data.source}",
+                    )
             except Exception as exc:
                 logger.warning("job upsert failed for %s: %s", job_data.title, exc)
                 totals["errors"].append(f"job {job_data.title}: {str(exc)[:160]}")

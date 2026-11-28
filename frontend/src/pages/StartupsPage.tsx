@@ -152,9 +152,9 @@ export default function StartupsPage() {
               >
                 <option value="">Any status</option>
                 <option value="ACTIVE_JOB_FOUND">Verified opening</option>
-                <option value="HIRING_SIGNAL_FOUND">Hiring signal</option>
+                <option value="PUBLIC_HIRING_SIGNAL_FOUND">Hiring signal</option>
                 <option value="NO_PUBLIC_OPENING_FOUND">No public opening</option>
-                <option value="VERIFICATION_REQUIRED">Verification required</option>
+                <option value="VERIFICATION_INCOMPLETE">Verification incomplete</option>
               </select>
             </Field>
           </div>

@@ -24,6 +24,7 @@ logger = logging.getLogger("app")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    settings.enforce_production_requirements()
     init_db()
     try:
         from app.db.session import session_scope

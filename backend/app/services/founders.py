@@ -1,17 +1,27 @@
-"""Founder / hiring-manager discovery from public company pages.
+"""Founder discovery from public company pages, with graded evidence.
 
-Hard rules enforced here:
-* an email is only stored if it appears verbatim on a public page (status
-  ``public_listed``) or was supplied by the user (``user_verified``);
-* we never construct first.last@company patterns;
-* if no contact is found the founder is still useful for LinkedIn outreach and is
-  marked ``unavailable`` for email.
+Rules enforced here:
+
+* a person is only stored when their name appears verbatim on a page we fetched;
+* the role must be a leadership role adjacent to that name — a person quoted on
+  a homepage is not a founder because they are mentioned;
+* every record keeps the evidence URL, an excerpt and a verification grade:
+
+  - ``VERIFIED``            name + founder/CEO/CTO role on the company's own site
+  - ``PARTIALLY_VERIFIED``  leadership role on the company site, or founder role
+                            evidenced only by a registry listing (YC et al.)
+  - ``UNVERIFIED``          name found with a role we cannot tie to a founder
+
+* when nothing is found the *company* gets ``founder_discovery_status =
+  NOT_FOUND`` — an honest verdict, never a placeholder person;
+* emails are only stored when published verbatim beside that person; no address
+  is ever constructed from a name pattern.
 """
 from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -23,6 +33,7 @@ from app.services.ai.guard import sanitize_external
 from app.services.ai.prompts import FOUNDER_SCHEMA, FOUNDER_SYSTEM, founder_prompt
 from app.services.ai.provider import get_provider
 from app.services.discovery.base import http_get_text
+from app.services.research import _is_listing_domain
 from app.services.text import (
     EMAIL_RE,
     domain_from_url,
@@ -34,6 +45,9 @@ from app.services.text import (
 
 logger = logging.getLogger(__name__)
 
+# Verification grades, worst -> best, used to summarise a company.
+GRADE_ORDER = {"UNVERIFIED": 0, "PARTIALLY_VERIFIED": 1, "VERIFIED": 2}
+
 ROLE_RANK = [
     (1, r"\b(co[- ]?founder|founder)\b.*\b(ceo|chief executive)\b|\bceo\b.*\b(co[- ]?founder|founder)\b"),
     (1, r"\bceo\b|\bchief executive\b"),
@@ -44,9 +58,21 @@ ROLE_RANK = [
     (9, r"\b(engineer|developer|designer|product manager|marketing|sales)\b"),
 ]
 
-TARGET_PAGES = ["", "/about", "/team", "/company", "/about-us", "/careers"]
+TARGET_PAGES = ["", "/about", "/team", "/leadership", "/people", "/company", "/about-us", "/contact", "/contact-us", "/careers"]
 
 _NAME_RE = re.compile(r"^([A-Z][a-z]+(?:\s+[A-Z][a-z'\-]+){1,3})$")
+
+LEADERSHIP_HINTS = re.compile(
+    r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|cfo|chief|vp\b|head of|engineering manager|"
+    r"hiring manager|recruiter|talent|people ops|tech lead|director|owner|president)\b",
+    re.IGNORECASE,
+)
+
+NON_NAME_PHRASES = {
+    "active founders", "active founder", "former founders", "former founder",
+    "meet our founders", "our founders", "our team", "the team", "leadership",
+    "company launches", "meet the team", "our people",
+}
 
 
 def rank_designation(designation: str) -> int:
@@ -55,6 +81,23 @@ def rank_designation(designation: str) -> int:
         if re.search(pattern, lowered):
             return rank
     return 8
+
+
+def is_leadership_designation(designation: str) -> bool:
+    """True when a designation describes a founder/leader rather than a third party."""
+    return bool(LEADERSHIP_HINTS.search(designation or ""))
+
+
+def is_person_name(name: str) -> bool:
+    """Reject section headings harvested as if they were people."""
+    cleaned = re.sub(r"\s+", " ", (name or "")).strip()
+    if not cleaned or cleaned.lower() in NON_NAME_PHRASES:
+        return False
+    words = cleaned.split()
+    if not 2 <= len(words) <= 4:
+        return False
+    blocked = {"founders", "founder", "team", "leadership", "family", "people", "board"}
+    return not any(word.strip(".,").lower() in blocked for word in words)
 
 
 def _candidate_pages(website: str) -> list[str]:
@@ -76,12 +119,10 @@ def _discover_team_links(base_url: str, raw_html: str) -> list[str]:
     found: list[str] = []
     for anchor in soup.find_all("a", href=True):
         label = f"{anchor.get_text(' ', strip=True)} {anchor.get('href', '')}".lower()
-        if not re.search(r"\b(about|team|company|people|leadership|founders?|our story|who we are)\b", label):
+        if not re.search(r"\b(about|team|company|people|leadership|founders?|our story|who we are|contact)\b", label):
             continue
         href = urljoin(base_url, anchor["href"])
-        if not href.startswith("http"):
-            continue
-        if domain_from_url(href) != base_domain:
+        if not href.startswith("http") or domain_from_url(href) != base_domain:
             continue
         if href not in found:
             found.append(href)
@@ -103,30 +144,51 @@ def _emails_from_html(raw_html: str) -> list[str]:
     return list(dict.fromkeys(decoded))
 
 
+def _has_contact_form(raw_html: str) -> bool:
+    if not raw_html:
+        return False
+    return bool(
+        re.search(r"<form\b", raw_html, re.I)
+        and re.search(r'(type=["\']email["\']|name=["\'](?:email|message|subject)["\']|/contact)', raw_html, re.I)
+    )
+
+
+def _is_contact_url(url: str) -> bool:
+    return bool(re.search(r"(contact|get-in-touch|talk-to-us)", url or "", re.I))
+
+
+def _page_kind(url: str) -> str:
+    lowered = (url or "").lower()
+    if re.search(r"(team|people|leadership|founders?|about|company)", lowered):
+        return "team"
+    if _is_contact_url(url):
+        return "contact"
+    if "ycombinator.com/companies/" in lowered:
+        return "registry"
+    return "homepage"
+
+
 def heuristic_people(text: str, emails: list[str]) -> list[dict]:
     people: list[dict] = []
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     role_re = re.compile(
-        r"(co[- ]?founder|founder|ceo|cto|coo|cpo|chief [a-z ]+|vp [a-z ]+|head of [a-z ]+|"
-        r"engineering manager|hiring manager|recruiter|talent [a-z ]*|director [a-z ]*)",
+        r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|chief [a-z ]+|vp [a-z ]+|head of [a-z ]+|"
+        r"engineering manager|hiring manager|recruiter|talent [a-z ]*|director [a-z ]*)\b",
         re.IGNORECASE,
     )
-    for i, line in enumerate(lines[:400]):
+    for i, line in enumerate(lines[:2000]):
         if not role_re.search(line) or len(line) > 160:
             continue
-        # Pattern 1: "Jane Doe, Co-Founder & CEO"
         m = re.match(r"^([A-Z][A-Za-z.'\-]+(?:\s+[A-Z][A-Za-z.'\-]+){1,3})\s*[,–—\-|]\s*(.+)$", line)
         name = designation = ""
         if m:
             name, designation = m.group(1).strip(), m.group(2).strip()
         else:
-            # Pattern 2: name on previous line, role on this line
             if i > 0:
                 prev = lines[i - 1].strip()
                 if _NAME_RE.match(prev) and len(prev.split()) <= 4:
                     name, designation = prev, line.strip()
             if not name:
-                # Pattern 3: "Co-Founder & CEO at Acme — Jane Doe"
                 m2 = re.search(r"[—–-]\s*([A-Z][A-Za-z.'\-]+(?:\s+[A-Z][A-Za-z.'\-]+){1,3})\s*$", line)
                 if m2:
                     name, designation = m2.group(1).strip(), line[: m2.start()].strip()
@@ -134,9 +196,16 @@ def heuristic_people(text: str, emails: list[str]) -> list[dict]:
             continue
         if any(bad in name.lower() for bad in ("our team", "the team", "contact us", "careers")):
             continue
-        people.append({"name": name[:120], "designation": designation[:120], "public_email": "", "profile_url": ""})
+        people.append(
+            {
+                "name": name[:120],
+                "designation": designation[:120],
+                "public_email": "",
+                "profile_url": "",
+                "byline_company": _attribution_company(designation),
+            }
+        )
 
-    # Attach mailto addresses when the page associates a personal-looking address.
     for email in emails:
         if not is_likely_personal_email(email):
             continue
@@ -150,94 +219,265 @@ def heuristic_people(text: str, emails: list[str]) -> list[dict]:
     return people[:12]
 
 
+def _attribution_company(designation: str) -> str:
+    """Trailing company on a testimonial byline, e.g. 'Cofounder · Upflex'."""
+    parts = re.split(r"\s*[·•]\s*|\s+\|\s+|\s+@\s+", designation or "")
+    if len(parts) >= 2 and parts[0].strip() and parts[-1].strip():
+        return parts[-1].strip()[:120]
+    return ""
+
+
+def _mentions_startup(text: str, company_name: str, domain: str) -> bool:
+    """Does a byline company match the startup being researched?"""
+    tokens = {t for t in re.split(r"[^a-z0-9]+", (text or "").lower()) if len(t) > 2}
+    if not tokens:
+        return True
+    own = {t for t in re.split(r"[^a-z0-9]+", (company_name or "").lower()) if len(t) > 2}
+    own |= {t for t in re.split(r"[^a-z0-9]+", (domain or "").lower()) if len(t) > 2}
+    if tokens & own:
+        return True
+    compact = " ".join(tokens)
+    joined = " ".join(own)
+    return compact in joined or joined in compact
+
+
+def _excerpt(text: str, name: str, radius: int = 200) -> str:
+    """The text around a name, kept as evidence (never paraphrased)."""
+    index = text.lower().find(name.lower())
+    if index < 0:
+        return ""
+    start = max(0, index - radius)
+    end = min(len(text), index + len(name) + radius)
+    return normalize_whitespace(text[start:end])[:600]
+
+
+def _role_is_adjacent(text: str, name: str, designation: str, window: int = 260) -> bool:
+    """True when the role phrase appears near the name, not elsewhere on the page."""
+    lowered = text.lower()
+    index = lowered.find(name.lower())
+    if index < 0:
+        return False
+    local = lowered[max(0, index - window) : index + len(name) + window]
+    words = [w for w in re.split(r"[^a-z]+", designation.lower()) if len(w) > 3]
+    return any(w in local for w in words)
+
+
+def _profile_url_from_html(raw_html: str, name: str) -> str:
+    """A LinkedIn URL only when it sits next to the person's name."""
+    if not raw_html or not name:
+        return ""
+    try:
+        soup = BeautifulSoup(raw_html, "lxml")
+    except Exception:
+        return ""
+    for anchor in soup.find_all("a", href=True):
+        href = anchor["href"]
+        if "linkedin.com" not in href.lower():
+            continue
+        context = anchor.get_text(" ", strip=True)
+        parent = anchor.find_parent(["li", "div", "article", "section"])
+        if parent is not None:
+            context = f"{context} {parent.get_text(' ', strip=True)}"
+        if name.lower() in context.lower():
+            return href.split("?")[0][:800]
+    return ""
+
+
+def _grade(role_rank: int, page_is_company: bool) -> str:
+    founder_level = role_rank <= 2
+    exec_level = 3 <= role_rank <= 7
+    if page_is_company and founder_level:
+        return "VERIFIED"
+    if page_is_company and exec_level:
+        return "PARTIALLY_VERIFIED"
+    if founder_level:
+        # Registry/listing pages are real evidence, but not the company's own site.
+        return "PARTIALLY_VERIFIED"
+    return "UNVERIFIED"
+
+
 def discover_founders(db: Session, company: StartupCompany, force: bool = False) -> dict:
-    if not company.website and not company.careers_url:
-        return {"ok": False, "reason": "no website to research", "founders": 0}
-    if company.founders and not force:
-        return {"ok": True, "cached": True, "founders": len(company.founders)}
+    now = datetime.now(timezone.utc)
+    if (
+        not force
+        and company.founder_checked_at
+        and now - company.founder_checked_at < timedelta(hours=24)
+    ):
+        return {
+            "ok": True,
+            "cached": True,
+            "status": company.founder_discovery_status or "UNKNOWN",
+            "founders": len(company.founders),
+        }
 
-    pages_text: list[tuple[str, str]] = []
-    all_emails: list[str] = []
-    seen_pages: set[str] = set()
+    site = (company.website or "").rstrip("/")
+    if site and (
+        _is_listing_domain(domain_from_url(site)) or domain_from_url(site) in {"", "localhost"}
+    ):
+        site = ""
+    if not site:
+        for candidate in company.source_urls or []:
+            domain = domain_from_url(candidate)
+            if candidate and not _is_listing_domain(domain):
+                site = candidate.rstrip("/")
+                break
 
-    home_url = (company.website or company.careers_url or "").rstrip("/")
+    pages: list[dict] = []
+    seen: set[str] = set()
     home_html = ""
-    home_final = home_url
+    home_url = site
+
+    def _add_page(url: str, raw_html: str, final_url: str) -> None:
+        if not final_url or final_url in seen:
+            return
+        text = normalize_whitespace(strip_html(raw_html))
+        if len(text) < 80:
+            return
+        seen.add(final_url)
+        pages.append(
+            {
+                "url": final_url,
+                "kind": _page_kind(final_url),
+                "text": text[:20000],
+                "html": raw_html[:300000],
+                "domain": domain_from_url(final_url),
+                "is_company": not _is_listing_domain(domain_from_url(final_url)),
+            }
+        )
+
     if home_url:
         try:
             home_html, home_final = http_get_text(home_url)
-            home_text = normalize_whitespace(strip_html(home_html))
-            if len(home_text) >= 80:
-                pages_text.append((home_final, home_text[:15000]))
-                seen_pages.add(home_final)
-            all_emails.extend(_emails_from_html(home_html))
+            _add_page(home_url, home_html, home_final)
+            home_url = home_final
         except Exception:
             pass
 
-    candidates = _discover_team_links(home_final, home_html) + _candidate_pages(company.website)
-    for url in candidates:
-        if len(pages_text) >= 5:
+    for url in _discover_team_links(home_url, home_html) + _candidate_pages(site):
+        if len(pages) >= 6:
             break
-        if not url or url in seen_pages:
+        if not url or url in seen:
             continue
         try:
             raw_html, final_url = http_get_text(url)
         except Exception:
             continue
-        if final_url in seen_pages:
-            continue
-        text = normalize_whitespace(strip_html(raw_html))
-        if len(text) < 80:
-            continue
-        seen_pages.add(final_url)
-        pages_text.append((final_url, text[:15000]))
-        all_emails.extend(_emails_from_html(raw_html))
+        _add_page(url, raw_html, final_url)
 
-    if not pages_text:
-        return {"ok": False, "reason": "company pages unreachable", "founders": 0}
+    # Registry pages (YC company pages) list founders explicitly.
+    for url in [
+        u for u in (company.source_urls or []) if "ycombinator.com/companies/" in u and u not in seen
+    ][:2]:
+        try:
+            raw_html, final_url = http_get_text(url)
+        except Exception:
+            continue
+        _add_page(url, raw_html, final_url)
 
-    combined = "\n".join(t for _, t in pages_text)
-    combined_lower = combined.lower()
-    combined_emails = list(dict.fromkeys(all_emails))
-    heuristic = {
-        "people": heuristic_people(combined, combined_emails),
-        "general_contact_email": next((e for e in combined_emails if not is_likely_personal_email(e)), ""),
-        "careers_url": "",
-    }
+    if not pages:
+        company.founder_discovery_status = "NOT_FOUND"
+        company.founder_checked_at = now
+        company.founder_checked_urls = []
+        company.verification_notes = (
+            (company.verification_notes or "") + " Founder discovery: no company or registry page reachable."
+        )[:2000]
+        db.flush()
+        return {"ok": False, "status": "NOT_FOUND", "reason": "no pages reachable", "founders": 0, "pages": []}
+
+    team_first = sorted(pages, key=lambda p: 0 if p["kind"] == "team" else 1 if p["kind"] == "homepage" else 2)
+    combined = "\n".join(p["text"] for p in team_first)
+
+    heuristic: dict = {"people": [], "general_contact_email": "", "careers_url": ""}
+    for page in team_first:
+        heuristic["people"].extend(heuristic_people(page["text"], _emails_from_html(page["html"])))
 
     provider = get_provider()
     result = provider.structured(
         system=FOUNDER_SYSTEM,
-        user=founder_prompt(company.name, sanitize_external(combined, 12000), pages_text[0][0]),
+        user=founder_prompt(company.name, sanitize_external(combined, 14000), pages[0]["url"]),
         fallback=lambda: heuristic,
         temperature=0.1,
     )
     data = result.data if result.is_llm and result.data else heuristic
-    people = data.get("people") if isinstance(data.get("people"), list) else heuristic["people"]
+    llm_people = data.get("people") if isinstance(data.get("people"), list) else []
 
-    created = 0
-    for person in people[:12]:
+    candidates: list[dict] = []
+    seen_names: set[str] = set()
+    for person in [*llm_people, *heuristic["people"]]:
         if not isinstance(person, dict):
             continue
+        key = str(person.get("name") or "").strip().lower()
+        if key and key not in seen_names:
+            seen_names.add(key)
+            candidates.append(person)
+
+    contact_form_url = next(
+        (p["url"] for p in pages if _has_contact_form(p["html"])), ""
+    )
+    contact_page_url = next((p["url"] for p in pages if _is_contact_url(p["url"])), "")
+    company_emails = list(dict.fromkeys(e for p in pages if p["is_company"] for e in _emails_from_html(p["html"])))
+    general_email = next((e for e in company_emails if not is_likely_personal_email(e)), "")
+
+    created = 0
+    updated = 0
+    kept: list[Founder] = []
+    for person in candidates[:12]:
         name = sanitize_external(str(person.get("name") or ""), 120).strip()
         designation = sanitize_external(str(person.get("designation") or ""), 200).strip()
-        if not name or len(name.split()) < 2:
+        if not is_person_name(name) or len(name.split()) < 2:
             continue
-        # Reject hallucinated names: the person's name must appear verbatim in
-        # the public pages we actually fetched.
-        if name.lower() not in combined_lower:
+        if name.endswith(" Co") and designation.lower().startswith("founder"):
+            # A line wrapped inside "Co-founder" must not become part of the name.
+            name = name[:-3].strip()
+            designation = f"Co-{designation}"
+        if designation.lower().startswith(name.lower()):
+            designation = designation[len(name):].strip(" ,-–—:")
+        if not is_leadership_designation(designation):
+            logger.info("skipping %s: designation %r is not a leadership role", name, designation)
             continue
+        byline = str(person.get("byline_company") or _attribution_company(designation)).strip()
+        if byline and not _mentions_startup(byline, company.name, domain_from_url(site)):
+            logger.info("skipping %s: byline names another company (%r) — likely a testimonial", name, byline)
+            continue
+        if rank_designation(designation) > 7:
+            logger.info("skipping %s: %r is not a founder/leadership role", name, designation)
+            continue
+
+        evidence = None
+        for page in team_first:
+            if name.lower() in page["text"].lower():
+                if _role_is_adjacent(page["text"], name, designation):
+                    evidence = page
+                    break
+                if evidence is None:
+                    evidence = page
+        if evidence is None:
+            continue
+
+        role_rank = rank_designation(designation)
+        grade = _grade(role_rank, evidence["is_company"])
+        email = str(person.get("public_email") or "").strip().lower()
+        email_on_page = bool(email) and email in {e.lower() for e in _emails_from_html(evidence["html"])}
+        profile_url = _profile_url_from_html(evidence["html"], name)
+
+        if email_on_page and is_likely_personal_email(email):
+            contact_status = "VERIFIED_PUBLIC_EMAIL"
+            email_status = "public_listed"
+        elif general_email:
+            contact_status = "UNVERIFIED_EMAIL"
+            email_status = "unavailable"
+        elif contact_form_url:
+            contact_status = "CONTACT_FORM_AVAILABLE"
+            email_status = "unavailable"
+        elif profile_url:
+            contact_status = "PROFILE_ONLY"
+            email_status = "unavailable"
+        else:
+            contact_status = "CONTACT_NOT_FOUND"
+            email_status = "unavailable"
+
         normalized = re.sub(r"\s+", " ", name.lower())
         existing = next((f for f in company.founders if f.name_normalized == normalized), None)
-        email = str(person.get("public_email") or "").strip().lower()
-        email_pages = [
-            url
-            for url, text in pages_text
-            if email and email.lower() in text.lower() and name.lower() in text.lower()
-        ]
-        email_in_source = bool(email) and email in {e.lower() for e in combined_emails} and bool(email_pages)
-        person_source = next((url for url, text in pages_text if name.lower() in text.lower()), pages_text[0][0])
-
         if existing is None:
             existing = Founder(
                 startup_id=company.id,
@@ -245,50 +485,88 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 name_normalized=normalized,
                 company=company.name,
                 source_urls=[],
+                discovered_at=now,
             )
             company.founders.append(existing)
             created += 1
+        else:
+            updated += 1
+
         existing.designation = designation or existing.designation
         existing.company = company.name
-        existing.seniority_rank = rank_designation(designation)
-        existing.public_profile_url = str(person.get("profile_url") or existing.public_profile_url or "")[:800]
-        sources = [person_source, *[url for url, _ in pages_text if url != person_source]]
-        existing.source_urls = list(dict.fromkeys([*(existing.source_urls or []), *sources]))[:8]
+        existing.seniority_rank = role_rank
+        existing.official_website = (site or company.website)[:600]
+        existing.verification_status = grade
+        existing.evidence_url = evidence["url"][:800]
+        existing.evidence_excerpt = _excerpt(evidence["text"], name)
+        existing.source_urls = list(dict.fromkeys([*(existing.source_urls or []), evidence["url"]]))[:8]
+        existing.last_verified_at = now
+        existing.discovered_at = existing.discovered_at or now
+        existing.verified = grade == "VERIFIED"
+        if profile_url:
+            existing.public_profile_url = profile_url
+        existing.contact_page_url = (contact_page_url or existing.contact_page_url or "")[:800]
+        existing.contact_form_url = (contact_form_url or existing.contact_form_url or "")[:800]
+        existing.contact_status = contact_status
         db.flush()
-        if email_in_source and not existing.public_email:
+        if contact_status == "VERIFIED_PUBLIC_EMAIL" and not existing.public_email:
             existing.public_email = email[:320]
-            existing.email_verification_status = "public_listed"
-            existing.email_source = "listed verbatim alongside this person on the company website"
+            existing.email_verification_status = email_status
+            existing.email_source = "listed verbatim beside this person on the page above"
             db.add(
                 FounderContact(
                     founder_id=existing.id,
                     contact_type="email",
                     value=email[:600],
                     verification_status="public_listed",
-                    source_url=email_pages[0][:800],
+                    source_url=evidence["url"][:800],
                     is_public=True,
                 )
             )
-        elif not existing.public_email:
-            existing.email_verification_status = "unavailable"
-        existing.verified = True
+        else:
+            existing.email_verification_status = existing.email_verification_status or email_status
+            if contact_status == "UNVERIFIED_EMAIL" and general_email and not existing.unverified_email:
+                existing.unverified_email = general_email[:320]
         existing.research_notes = (
-            f"Name evidence: {person_source}. "
-            + ("Email listed publicly beside this person." if email_in_source else "No public email published; do not guess one.")
+            f"Evidence: {evidence['url']} ({'company site' if evidence['is_company'] else 'registry listing'}). "
+            f"Grade {grade}. "
+            + ("Email listed publicly beside this person." if contact_status == "VERIFIED_PUBLIC_EMAIL"
+               else "No verified public email; none was guessed.")
         )[:2000]
         db.flush()
+        kept.append(existing)
 
-    general = str(data.get("general_contact_email") or "")
-    if general and general.lower() in {e.lower() for e in combined_emails}:
-        company.verification_notes = (
-            (company.verification_notes or "") + f" Public contact: {general}"
-        )[:2000]
+    # Drop pipeline-owned rows that this pass could no longer evidence (stale or
+    # testimonial contacts), so a company's founder list matches its evidence.
+    kept_ids = {f.id for f in kept if f.id}
+    for stale in list(company.founders):
+        if stale.id in kept_ids or not (stale.evidence_url or (stale.research_notes or "").startswith("Evidence:")):
+            continue
+        try:
+            company.founders.remove(stale)
+            db.delete(stale)
+            db.flush()
+        except Exception:
+            db.rollback()
+            logger.warning("could not remove stale founder %s", stale.name)
 
+    if kept:
+        best = max(GRADE_ORDER.get(f.verification_status, 0) for f in kept)
+        company.founder_discovery_status = (
+            "VERIFIED" if best >= 2 else "PARTIALLY_VERIFIED" if best >= 1 else "UNVERIFIED"
+        )
+    else:
+        company.founder_discovery_status = "NOT_FOUND"
+    company.founder_checked_at = now
+    company.founder_checked_urls = [p["url"] for p in pages][:10]
     db.flush()
+
     return {
         "ok": True,
+        "status": company.founder_discovery_status,
         "founders": len(company.founders),
         "created": created,
-        "pages": [u for u, _ in pages_text],
+        "updated": updated,
+        "pages": [p["url"] for p in pages],
         "ai_mode": result.mode,
     }

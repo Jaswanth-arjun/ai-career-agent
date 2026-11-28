@@ -76,21 +76,93 @@ export function prettyStatus(status: string): string {
 
 export const HIRING_STATUS_LABELS: Record<string, string> = {
   ACTIVE_JOB_FOUND: "Verified opening",
+  PUBLIC_HIRING_SIGNAL_FOUND: "Hiring signal",
   HIRING_SIGNAL_FOUND: "Hiring signal",
   NO_PUBLIC_OPENING_FOUND: "No public opening",
-  VERIFICATION_REQUIRED: "Verification required",
+  VERIFICATION_INCOMPLETE: "Verification incomplete",
+  VERIFICATION_REQUIRED: "Verification incomplete",
 };
 
 export function hiringTone(status: string): string {
   switch (status) {
     case "ACTIVE_JOB_FOUND":
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "PUBLIC_HIRING_SIGNAL_FOUND":
     case "HIRING_SIGNAL_FOUND":
       return "border-amber-500/30 bg-amber-500/10 text-amber-300";
     case "NO_PUBLIC_OPENING_FOUND":
       return "border-slate-500/30 bg-slate-500/10 text-slate-300";
     default:
       return "border-brand-500/30 bg-brand-500/10 text-brand-300";
+  }
+}
+
+export const QUALITY_LABELS: Record<string, string> = {
+  excellent: "Excellent fit",
+  strong: "Strong fit",
+  moderate: "Moderate fit",
+  weak: "Weak fit",
+  not_relevant: "Not relevant",
+  unrated: "Unrated",
+};
+
+export function qualityTone(tier: string): string {
+  switch (tier) {
+    case "excellent":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "strong":
+      return "border-brand-500/30 bg-brand-500/10 text-brand-300";
+    case "moderate":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+    case "weak":
+      return "border-slate-500/30 bg-slate-500/10 text-slate-300";
+    case "not_relevant":
+      return "border-rose-500/30 bg-rose-500/10 text-rose-300";
+    default:
+      return "border-slate-500/30 bg-slate-500/10 text-slate-300";
+  }
+}
+
+export const RECOMMENDATION_LABELS: Record<string, string> = {
+  recommended: "Recommended",
+  caution: "Caution",
+  rejected: "Not relevant",
+};
+
+export function recommendationTone(status: string): string {
+  switch (status) {
+    case "recommended":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "caution":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+    case "rejected":
+      return "border-rose-500/30 bg-rose-500/10 text-rose-300";
+    default:
+      return "border-slate-500/30 bg-slate-500/10 text-slate-300";
+  }
+}
+
+export const CONTACT_STATUS_LABELS: Record<string, string> = {
+  VERIFIED_PUBLIC_EMAIL: "Verified public email",
+  UNVERIFIED_EMAIL: "Unverified email",
+  CONTACT_FORM_AVAILABLE: "Contact form available",
+  PROFESSIONAL_PROFILE_AVAILABLE: "Professional profile available",
+  PROFILE_ONLY: "Professional profile available",
+  CONTACT_NOT_FOUND: "Contact not found",
+};
+
+export function contactTone(status: string): string {
+  switch (status) {
+    case "VERIFIED_PUBLIC_EMAIL":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "UNVERIFIED_EMAIL":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+    case "CONTACT_FORM_AVAILABLE":
+    case "PROFESSIONAL_PROFILE_AVAILABLE":
+    case "PROFILE_ONLY":
+      return "border-brand-500/30 bg-brand-500/10 text-brand-300";
+    default:
+      return "border-slate-500/30 bg-slate-500/10 text-slate-300";
   }
 }
 

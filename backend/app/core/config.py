@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     openai_base_url: str = ""
     openai_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-small"
+    # Bynara (coarena.ai) speaks the OpenAI chat-completions API. When
+    # BYNARA_API_KEY is present it is used *instead of* OpenAI.
+    bynara_api_key: str = ""
+    bynara_base_url: str = "https://coarena.ai/api/v1"
+    bynara_model: str = "gpt-6-luna"
+    # Bynara serves chat + optional embeddings. Leave empty to use local
+    # feature-hashing vectors (reported as such, never silently).
+    bynara_embedding_model: str = ""
     embedding_dim: int = 1536
     ai_timeout_seconds: int = 60
     allow_heuristic_ai_fallback: bool = True
@@ -170,8 +178,50 @@ class Settings(BaseSettings):
         return [c.strip() for c in self.ashby_orgs.split(",") if c.strip()]
 
     @property
+    def ai_provider(self) -> str:
+        """Which LLM backend is active: bynara, openai, or heuristic."""
+        if self.bynara_api_key:
+            return "bynara"
+        if self.openai_api_key:
+            return "openai"
+        return "heuristic"
+
+    @property
+    def ai_api_key(self) -> str:
+        return self.bynara_api_key or self.openai_api_key
+
+    @property
+    def ai_base_url(self) -> str:
+        return self.bynara_base_url if self.bynara_api_key else self.openai_base_url
+
+    @property
+    def ai_model(self) -> str:
+        return self.bynara_model if self.bynara_api_key else self.openai_model
+
+    @property
+    def ai_embedding_model(self) -> str:
+        """Embedding model for the active provider ('' means none configured)."""
+        if self.bynara_api_key:
+            return self.bynara_embedding_model
+        return self.openai_embedding_model
+
+    @property
+    def ai_embeddings_available(self) -> bool:
+        """True only when remote embeddings are actually configured."""
+        return bool(self.ai_api_key) and bool(self.ai_embedding_model)
+
+    @property
+    def ai_embeddings_mode(self) -> str:
+        """Human-readable embedding mode, surfaced in status endpoints."""
+        if self.ai_embeddings_available:
+            return f"remote:{self.ai_embedding_model}"
+        if self.bynara_api_key:
+            return "local-hash (set BYNARA_EMBEDDING_MODEL for remote embeddings)"
+        return "local-hash"
+
+    @property
     def llm_configured(self) -> bool:
-        return bool(self.openai_api_key)
+        return bool(self.ai_api_key)
 
     @property
     def github_oauth_configured(self) -> bool:
@@ -202,6 +252,33 @@ class Settings(BaseSettings):
                     continue
         total = sum(out.values()) or 1.0
         return {k: round(v / total, 4) for k, v in out.items()}
+
+    def production_issues(self) -> list[str]:
+        """Return reasons production configuration is unsafe. Empty means valid."""
+        if not self.is_production:
+            return []
+        issues: list[str] = []
+        if not self.database_url.startswith(("postgresql", "postgres")):
+            issues.append(
+                "DATABASE_URL must be PostgreSQL in production; SQLite is a local-development fallback only."
+            )
+        if not self.broker_url.startswith(("redis://", "rediss://")):
+            issues.append(
+                "CELERY_BROKER_URL/REDIS_URL must point at Redis in production; "
+                "the filesystem broker and thread fallback are local-only."
+            )
+        if not self.secret_key or len(self.secret_key) < 32:
+            issues.append("SECRET_KEY must be set to a strong value of at least 32 characters.")
+        if not self.cookie_secure:
+            issues.append("COOKIE_SECURE must be true in production.")
+        if self.debug:
+            issues.append("DEBUG must be false in production.")
+        return issues
+
+    def enforce_production_requirements(self) -> None:
+        issues = self.production_issues()
+        if issues:
+            raise RuntimeError("Invalid production configuration:\n- " + "\n- ".join(issues))
 
 
 @lru_cache

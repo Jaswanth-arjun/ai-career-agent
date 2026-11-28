@@ -119,7 +119,9 @@ def integrations(user: User = Depends(get_current_user), db: Session = Depends(g
             "ai": {
                 "configured": app_settings.llm_configured,
                 "mode": "llm" if app_settings.llm_configured else "heuristic",
-                "model": app_settings.openai_model if app_settings.llm_configured else "deterministic rules",
+                "model": app_settings.ai_model if app_settings.llm_configured else "deterministic rules",
+                "provider": app_settings.ai_provider,
+                "embeddings": app_settings.ai_embeddings_mode,
             },
         },
         "scheduler": {

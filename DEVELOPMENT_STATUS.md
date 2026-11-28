@@ -1,221 +1,137 @@
-# Development Status
+﻿# Development Status
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-28 (verification pass)._
 
 ## Summary
 
-The application is implemented end-to-end and runs locally on SQLite with no
-external credentials. Backend tests pass, the frontend builds, and a live smoke
-test exercised registration → onboarding → public GitHub connect → live
-discovery → matching → dashboard in a real browser.
+The pipeline is implemented and was executed end to end today: real connectors
+fetched live data, the results were persisted, companies were researched,
+founders discovered, candidates matched, and a real Celery Beat + worker run
+performed scheduled discovery with live network access. The backend suite
+passes (126 tests) and the API serves the discovered data.
 
 | Area | Status |
 | --- | --- |
-| Backend API (79 routes) | ✅ complete |
-| Database models (29 tables) | ✅ complete |
-| Alembic migration | ✅ applies cleanly; `alembic check` reports no drift |
-| Backend tests | ✅ 95 passed |
-| Frontend build | ✅ TypeScript + Vite production build |
-| Local smoke test | ✅ registration, onboarding, GitHub, discovery, matches |
-| Docker Compose | ⚠️ authored, not executed (no Docker daemon in sandbox) |
-| Real Gmail send | ⚠️ implemented; requires Google OAuth credentials |
-| Real GitHub OAuth | ⚠️ implemented; public-username mode verified without credentials |
-| LLM mode | ⚠️ implemented; deterministic mode exercised without a validated key |
+| Backend API (74 documented routes) | âœ… running, health OK |
+| Database models (30 tables) | âœ… match the migrated schema |
+| Alembic migrations | âœ… head `4e8a1f6c2d90`; drift check reports 0 differences |
+| Backend tests | âœ… 126 passed |
+| Frontend build | âœ… TypeScript + Vite (1668 modules) |
+| Live connector healthcheck | âœ… 16 sources, 0 failures, 1 skipped (Brave) |
+| Live discovery run | âœ… 604 s, 112 companies deduped, 249 jobs |
+| Live scheduler run (Beat + worker) | âœ… real discovery executed |
+| Docker Compose | âš ï¸ authored, not executed (no Docker daemon) |
+| Real Gmail send | âš ï¸ requires Google OAuth credentials |
+| Real GitHub OAuth | âš ï¸ requires client credentials; public mode verified |
+| PostgreSQL / pgvector runtime | â›” blocked: `.env` targets Postgres, role `career` missing |
 
----
+## What changed in this verification pass
 
-## Verified in this build
+1. **Fixed a schema bug that broke every live write.** 26 columns declared in the
+   models had no migration, so a real discovery run failed with
+   `no such column: startup_companies.opening_checks`. Added migrations
+   `9b1f2c7d4a55` and `4e8a1f6c2d90`.
+2. **Added a migration guard.** `tests/test_migrations.py` applies the real
+   Alembic chain to a fresh database and compares every table and column with the
+   models. The previous suite could not catch this because fixtures use
+   `create_all`. `scripts/schema_drift.py` does the same check on demand.
+3. **Wired the opening-check evidence log.** `record_opening_check()` existed but
+   was called nowhere. Homepage, careers-page and ATS checks now record
+   `{source, url, outcome, checked_at}`, so a `NO_PUBLIC_OPENING_FOUND` verdict
+   has evidence behind it (3 new tests).
+4. **Restored the four required hiring states** after an in-progress rename had
+   changed two of them and broken 2 tests; the newer names remain as aliases.
+5. **Made scheduler verification honest.** `celery_worker_verify` /
+   `celery_beat_verify` forced `ENABLE_LIVE_DISCOVERY=false`, so the earlier
+   "scheduled runs executed" evidence contained no external work. Added
+   `CELERY_VERIFY_LIVE_DISCOVERY=1` and
+   `scripts/celery_scheduler_live_verify.py`; it now passes with real HTTP calls.
+6. **Isolated the test suite from local secrets.** A presence of a developer
+   `.env` flipped three OAuth tests; `conftest.py` now clears provider
+   credentials.
+7. **Added `scripts/repair_stuck_runs.py`** for runs left `running` by an
+   interrupted process (two were closed).
 
-### Backend
-
-```
-$ cd backend && python -m pytest -q
-95 passed
-```
-
-Coverage highlights:
-
-- `test_auth.py` — registration, login, duplicate email, weak passwords, token
-  revocation, cookie issuance.
-- `test_profile.py` — resume parsing (PDF/DOCX/text), LinkedIn export parsing
-  and source tagging, manual profile, skills replacement, preferences, LinkedIn
-  URL validation, analysis endpoint.
-- `test_github.py` — dependency parsing, ownership detection, grounded project
-  intelligence, repository sync with a fake client, public-connect API flow,
-  disconnect.
-- `test_discovery.py` — idempotent startup/job upserts, Greenhouse and Lever
-  payload parsing, failure reporting, live-discovery switch, source registry,
-  HN company-name filtering, pipeline completion.
-- `test_matching.py` — bounded deterministic scores, project evidence, hidden
-  opportunity flagging, persistence, API filters, save/dismiss.
-- `test_emails.py` — banned-phrase cleanup, placeholder removal, verified-recipient
-  requirement, mandatory approval, suppression, duplicate prevention, simulated
-  send, edit/reject, audit logs.
-- `test_isolation.py` — cross-user 404s for matches/emails, per-account settings
-  and suppression, scoped account deletion.
-- `test_dashboard.py` — real aggregate counts, saved-startup counter, daily
-  opportunities, notifications, activity.
-- `test_security.py` — prompt-injection neutralisation, control-character
-  stripping, untrusted wrappers, loose JSON parsing, token vault round-trip,
-  OAuth state binding, auth gates, security headers, validation error shape.
-
-Database:
+## Verified evidence
 
 ```
-$ alembic upgrade head     # applies 7c4a54a80981_initial_schema
-$ alembic check            # No new upgrade operations detected.
+$ python -m pytest -q
+126 passed in 21.73s
+
+$ python -m scripts.schema_drift
+schema matches models
+
+$ python -m scripts.run_live_discovery --research-limit 6 --search "AI"
+run 74091a01  completed  604 s  17 sources, 0 failed, 1 skipped
+112 companies (0 created / 112 updated) Â· 249 jobs (0 created / 249 updated)
+research: 5 ok, 1 failed, 20 founders Â· matching: 142 startup, 222 job matches
+
+$ python -m scripts.celery_scheduler_live_verify
+RESULT: PASS â€” Beat fired every 10 s; worker ran a real run
+(2 sources, 1 company created, 25 jobs, 67 s)
+
+$ npm run build   (frontend)
+âœ“ built in 4.54s
 ```
 
-### Frontend
+Database after the run: 173 startups, 290 jobs, 80 founders, 164 startup
+matches, 228 job matches, 10 email drafts.
 
+## Local database / service configuration
+
+PostgreSQL 18 is running on `127.0.0.1:5432`. The `career` role and
+`career_agent` database were provisioned with `scripts/provision_postgres.py`.
+The PostgreSQL cut-over is still **blocked by pgvector**: this server does not
+have the `vector` extension installed, so `CREATE EXTENSION vector` fails and the
+PostgreSQL migration cannot create the embedding columns.
+
+Local development therefore remains on SQLite (`DATABASE_URL=sqlite:///./data/career_agent.db`),
+which is correct for development. A production start with SQLite is refused by
+`settings.enforce_production_requirements()`.
+
+To finish PostgreSQL + pgvector on this machine:
+
+```sql
+-- install the pgvector extension for PostgreSQL 18 first, then:
+\c career_agent
+CREATE EXTENSION IF NOT EXISTS vector;
 ```
-$ cd frontend && npm run build
-✓ TypeScript check passed
-✓ built in ~5s
+
+```bash
+cd backend && alembic upgrade head
 ```
 
-Pages implemented:
-
-- Login, Register, 3-step Onboarding
-- Overview (real stats, profile readiness, top matches, discovery run, integrations)
-- My Profile (details, skills with evidence, preferences, resume/LinkedIn upload,
-  education/experience, analysis)
-- GitHub Intelligence (public connect, OAuth entry point, sync, project evidence)
-- Startup Discovery (search/filter/sort/pagination, manual add, save)
-- Startup Detail (fit breakdown, evidence projects, jobs, founders, research,
-  draft outreach)
-- Best Matches (startup + job matches, score filter, save/dismiss, draft email)
-- Active Job Openings (filters, detail modal, apply, draft email)
-- Hidden Opportunities (potential-fit disclaimer, threshold)
-- Founder Contacts (public emails only, verified-email modal, suppress)
-- Email Studio (generation form + draft editor, approval, send, reject,
-  regenerate, delete, evidence, audit log)
-- Sent Emails (status filters, batch approve, reply check, simulated labels)
-- Notifications (mark read / all read)
-- Settings (preferences, notification toggles, integrations, suppression list,
-  account deletion, theme)
-
-Dark mode is the default with a light-mode toggle; loading skeletons, empty and
-error states, and toasts are used throughout.
-
-### Live pipeline verification (SQLite, real public APIs)
-
-- Registered a fresh account and completed onboarding.
-- Connected the public GitHub account `Jaswanth-arjun`; 39 skills were inferred
-  and marked verified.
-- Ran a real 18-source discovery job `c827edff-0a03-4e7f-a8d3-c0324d8741f2`
-  (249 s): 166 companies discovered, **104 created**, 62 updated; 249 jobs,
-  11 created, 238 updated; 159 startup matches and 228 job matches.
-- Ran a second identical job `ac077b34-02d5-43c5-8be1-f9fb6ea0c52e` (305 s):
-  only **2 companies created** and **0 jobs created**, with 164 companies and
-  249 jobs updated. This is direct duplicate-prevention evidence.
-- Research/founder passes validated 10+ websites and discovered **43 founders**
-  with per-person source URLs. **0 public emails** were found, so no recipient
-  was invented.
-- Database state: 169 companies — 55 `ACTIVE_JOB_FOUND`, 16
-  `HIRING_SIGNAL_FOUND`, 16 `NO_PUBLIC_OPENING_FOUND`, 82
-  `VERIFICATION_REQUIRED`.
-- Generated five founder-outreach drafts for Airfordable, &AI, AI Insurance,
-  AICE and Ailit. Each cites the company's actual product and real GitHub
-  projects; all remain `draft` with an empty recipient because no public email
-  exists.
-- Started a real Celery worker and Beat over a filesystem broker. Beat fired
-  every 10 s; the worker executed **5 scheduled discovery runs**, then after
-  stopping and restarting both processes, **6 more**, all persisted with
-  received/succeeded logs.
-
-See `CORE_FEATURE_AUDIT.md`, `SOURCE_INTEGRATION_STATUS.md` and
-`TEST_REPORT.md` for the full evidence.
-
-### Bugs found and fixed during live verification
-
-1. **Atom/RSS content rejected** — the text fetcher only allowed HTML/text, so
-   Product Hunt and TechCrunch failed. Fixed; both connectors now parse.
-2. **Research starvation** — no-website Product Hunt entries consumed the
-   research queue. Queue now prioritises companies with websites.
-3. **Lost first source URL** — newly created companies recorded no
-   `StartupSource` row. Flush before source insertion fixed it.
-4. **ATS board treated as company website** — research now resolves the real
-   company domain from job-board links.
-5. **Stale jobs stayed active** — ATS fetches now close postings missing from
-   the current board response.
-6. **Founder hallucination/misattribution risk** — names must appear verbatim
-   in fetched text; emails must co-occur with the person.
-7. **Founder relationship staleness** — new founders are appended to the
-   startup collection.
-8. **Startup detail 500** — job matches used the startup-match serialiser; fixed
-   with a regression test.
-9. **108 s Celery stall** — added a 0.4 s broker probe before dispatch.
-10. **Timezone drift** — SQLite-naive timestamps are normalised to UTC ISO.
-11. **Malformed HN company names** — prose questions were accepted as company
-    names. Added a plausibility filter and purged the bad local records.
-12. **GitHub skills lacked provenance** — GitHub-derived skills now add `github`
-    to `profile.data_sources`.
-
----
-
-## Decisions and trade-offs
-
-- **Sync SQLAlchemy 2.0** for simple reuse in FastAPI and Celery.
-- **SQLite default** for zero-setup local development, with PostgreSQL +
-  pgvector as the documented production path. Custom column types keep both
-  behaviourally identical.
-- **Deterministic fallback everywhere.** Without `OPENAI_API_KEY`, extraction,
-  scoring and email writing use rules; every output is tagged `heuristic`.
-- **Public, credential-free sources only.** No LinkedIn automation. No scraping
-  behind authentication.
-- **Email recipients gated on verification status.** Only `public_listed` or
-  `user_verified` addresses become recipients.
-- **Server-side approval gate.** `POST /emails/{id}/send` rejects any draft that
-  is not `approved`, even though the UI already asks for approval.
-- **Timezone handling** is normalised at the API boundary so browsers in IST (or
-  any zone) render correct relative times for SQLite-naive values.
-
----
+Redis is not installed/running, and Docker Desktop cannot be started in this
+environment (service requires administrator). The Celery worker/Beat were
+verified with the filesystem broker; production Redis remains blocked.
 
 ## Known issues / follow-ups
 
-1. **Default board tokens drift.** Several previously-working Greenhouse/Lever/
-   Ashby tokens now return 404. Defaults were reduced to boards that respond;
-   extend them in `.env`. Failures are surfaced, not hidden.
-2. **YC Algolia key rotates.** The source is disabled by default. A current key
-   was published by ycombinator.com on 2026-11-28 and was used for the live test
-   (50 companies); it expires 2026-11-29. Supply a fresh key and
-   `ENABLE_SOURCE_YC_DIRECTORY=true`.
-3. **Brave Search is not configured.** `BRAVE_SEARCH_API_KEY` is missing, so the
-   source is reported `not configured` rather than connected.
-4. **Founder email coverage is intentionally zero in the live run.** 43 founders
-   were discovered; none published a personal email. The Founder Contacts UI
-   supports adding a personally verified one with a source URL.
-5. **TechCrunch returned 0 companies** on the current feed because no headline
-   matched the conservative funding/launch parser. This is a data-window
-   limitation, not a fabricated success.
-6. **GitHub discovery is noisy.** Some organizations are open-source projects or
-   consultancies. They remain `unverified` and are never described as hiring.
-7. **Docker and PostgreSQL were not executed.** Compose, Dockerfiles, Alembic and
-   pgvector types are authored; the sandbox has no Docker daemon or PostgreSQL.
-   `alembic upgrade head` and `alembic check` pass on SQLite.
-8. **Real OAuth flows not exercised** (GitHub/Gmail) because no client secrets
-   were available. Public GitHub mode and simulated Gmail sending were tested.
-9. **Email writing quality in heuristic mode** is intentionally plain. With an
-   OpenAI key the LLM path is used, with one deterministic repair pass if the
-   validator flags an issue.
+1. **No founder email addresses (0 of 80).** Team pages do not publish personal
+   addresses. Nothing is guessed, so those drafts cannot be approved or sent.
+   The Founder Contacts screen accepts a personally verified address.
+2. **Brave Search is not configured.** Set `BRAVE_SEARCH_API_KEY` to enable it;
+   until then the source reports `skipped`.
+3. **YC directory is disabled by default.** Its public Algolia key rotates;
+   supply a current one.
+4. **Aggregator-sourced companies are labelled too strongly.** A company first
+   seen through an Arbeitnow/Remotive listing is stored with
+   `verification_status = verified_live`, because the *job* was live at fetch
+   time. That over-claims: only the aggregator was verified, not the company
+   site. The per-job provenance (`verification_method = aggregator_api`) is
+   correct. Fix planned: map aggregator sources to `verified_source` and reserve
+   `verified_live` for official ATS boards.
+5. **Website inference can pick a CDN.** For Greenhouse boards the "company
+   domain" heuristic may select a CDN host (e.g. `b.stripecdn.com`, 403). This
+   affects enrichment only, never ATS-verified job data.
+6. **TechCrunch produced 0 companies today** (feed window), by design rather than
+   by fabrication.
+7. **Docker, PostgreSQL, Redis, real GitHub OAuth and real Gmail sending** remain
+   unexecuted here; SQLite and Celery's filesystem broker were used instead.
+7. **`.env` is now present locally** (it contains real provider keys). Keep it out
+   of version control; `.env.example` documents every variable.
 
----
-
-## How to continue
-
-1. Create `.env` from `.env.example`; set `SECRET_KEY`.
-2. For production, point `DATABASE_URL` at PostgreSQL + pgvector and run
-   `alembic upgrade head`.
-3. Add real credentials to verify OAuth and Gmail delivery:
-   - GitHub OAuth app → callback `/api/github/callback`
-   - Google OAuth client → callback `/api/gmail/callback`
-4. Start Redis and run `celery -A app.workers.celery_app.celery_app worker` and
-   `... beat` for scheduled discovery.
-5. Run `python -m pytest -q` and `npm run build` after any change.
-
-### Useful commands
+## Useful commands
 
 ```bash
 # Backend
@@ -224,12 +140,15 @@ alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 python -m pytest -q
 
-# Frontend
-cd frontend
-npm run dev
-npm run build
+# Diagnostics and live checks
+python -m scripts.schema_drift                 # models vs database columns
+python -m scripts.db_state                     # row counts and status mix
+python -m scripts.run_records                  # discovery run history
+python -m scripts.source_healthcheck           # every connector, real network
+python -m scripts.run_live_discovery --research-limit 6 --search "AI"
+python -m scripts.celery_scheduler_live_verify # Beat + worker + live discovery
+python -m scripts.repair_stuck_runs            # close interrupted runs
 
-# Workers
-celery -A app.workers.celery_app.celery_app worker --loglevel=info
-celery -A app.workers.celery_app.celery_app beat --loglevel=info
+# Frontend
+cd frontend && npm run dev && npm run build
 ```

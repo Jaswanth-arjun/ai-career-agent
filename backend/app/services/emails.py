@@ -65,6 +65,23 @@ def _verified_email(founder: Founder | None) -> str:
     return ""
 
 
+def _delivery_channel(
+    recipient_email: str,
+    contact_form: str,
+    contact_page: str,
+    professional_profile: str,
+) -> str:
+    if recipient_email:
+        return "email"
+    if contact_form:
+        return "contact_form"
+    if contact_page:
+        return "contact_page"
+    if professional_profile:
+        return "professional_profile"
+    return "manual"
+
+
 def _pick_founder(db: Session, company: StartupCompany, job: Job | None) -> Founder | None:
     founders = list(company.founders)
     if not founders:
@@ -201,7 +218,9 @@ I'm looking for a 3-month internship and can start {availability}. Would a 15-mi
 {signature}"""
     else:
         product = truncate(company.product or company.description, 220).strip()
-        product = re.sub(r"\s+", " ", product)
+        product = re.sub(r"\s+", " ", product).rstrip(". ")
+        # Descriptions are full sentences; keeping the trailing period produced
+        # "...production processes.." once the template's own '.' was appended.
         tech = (company.technologies or [])[:3]
         subject = (
             f"{project['name'] if project else bits['skills'][0] if bits['skills'] else 'Project work'} → {company.name}"
@@ -330,7 +349,17 @@ def validate_email(subject: str, body: str, company: StartupCompany, job: Job | 
 
     if company.name.lower() not in body.lower() and company.name.lower() not in subject.lower():
         issues.append("company name was missing; added to opening line")
-        body = f"Hi,\n\nI've been following {company.name}.\n\n" + body
+        salutation = re.match(r"\s*hi\b[^,\n]*,\s*", body, re.IGNORECASE)
+        if salutation:
+            # Keep the model's own greeting and insert the sentence after it,
+            # even when the whole draft is a single line.
+            body = (
+                body[: salutation.end()].rstrip()
+                + f"\n\nI've been following {company.name}.\n\n"
+                + body[salutation.end():].lstrip()
+            )
+        else:
+            body = f"Hi,\n\nI've been following {company.name}.\n\n" + body
 
     if not subject:
         subject = f"{company.name} — a quick note from a {projects[0]['name'] if projects else 'software'} builder"
@@ -348,10 +377,32 @@ def validate_email(subject: str, body: str, company: StartupCompany, job: Job | 
     if word_count < 40:
         issues.append("body is very short")
 
-    if not re.search(r"(call|conversation|chat|reply|speak|talk)", body, re.IGNORECASE):
+    if not re.search(
+        r"(call|conversation|chat|reply|speak|talk|discuss|useful|interested|worth a)",
+        body,
+        re.IGNORECASE,
+    ):
         issues.append("no clear call to action")
 
     return subject, body, issues
+
+
+def _enforce_greeting(body: str, founder: Founder | None) -> str:
+    """Force the salutation to match a verified founder, never an invented name."""
+    first = _first_name(founder.name) if founder else ""
+    expected = f"Hi {first}," if first else "Hi,"
+    return re.sub(r"^\s*hi\b[^,\n]*,", expected, body, count=1, flags=re.IGNORECASE)
+
+
+def _repair_draft(body: str, issues: list[str], projects: list[dict]) -> str:
+    """Apply the smallest fix that clears each validation issue, keeping the draft."""
+    if any("no project reference" in issue for issue in issues) and projects:
+        project = projects[0]
+        link = f" ({project['url']})" if project.get("url") else ""
+        body = body.rstrip() + f"\n\nThe closest thing I've built is {project['name']}{link}."
+    if any("no clear call to action" in issue for issue in issues):
+        body = body.rstrip() + "\n\nWould a short call be useful?"
+    return body
 
 
 def _dedupe_key(startup_id: str, founder_id: str | None, mode: str, job_id: str | None) -> str:
@@ -411,6 +462,13 @@ def generate_email(
 
     projects = _top_projects(job_match or match, 2)
     recipient_email = _verified_email(founder)
+    contact_page = (founder.contact_page_url if founder else "") or ""
+    contact_form = (founder.contact_form_url if founder else "") or ""
+    professional_profile = (founder.public_profile_url if founder else "") or ""
+    if not recipient_email and not (contact_page or contact_form or professional_profile):
+        # No contact page was discovered; the official company website is the
+        # only legitimate fallback channel. It is not claimed to be an email.
+        contact_page = company.website or ""
 
     key = _dedupe_key(company.id, founder.id if founder else None, resolved_mode, job.id if job else None)
     existing = db.execute(
@@ -426,6 +484,15 @@ def generate_email(
     if existing and existing.status == "sent" and not regenerate:
         raise ValueError("An email has already been sent to this contact for this opportunity")
     if existing and not regenerate:
+        existing.recipient_email = recipient_email or existing.recipient_email
+        existing.recipient_name = founder.name if founder else existing.recipient_name
+        existing.recipient_designation = founder.designation if founder else existing.recipient_designation
+        existing.delivery_channel = _delivery_channel(recipient_email, contact_form, contact_page, professional_profile)
+        existing.contact_status = founder.contact_status if founder else "CONTACT_NOT_FOUND"
+        existing.contact_page_url = contact_page
+        existing.contact_form_url = contact_form
+        existing.professional_profile_url = professional_profile
+        db.flush()
         return existing
 
     context = _build_context(user, company, founder, job, projects)
@@ -444,10 +511,14 @@ def generate_email(
 
     subject, body, issues = validate_email(subject, body, company, job, projects)
     if issues and result.is_llm:
-        # One repair attempt using the heuristic writer, which is grounded by construction.
-        subject_h, body_h, _ = validate_email(heuristic["subject"], heuristic["body"], company, job, projects)
-        if len(body_h.split()) >= 40 and not PLACEHOLDER_RE.search(body_h):
-            subject, body = subject_h, body_h
+        # Repair the model's own draft. Replacing it with the shared heuristic
+        # template made different companies receive near-identical letters.
+        body = _repair_draft(body, issues, projects)
+        subject, body, issues = validate_email(subject, body, company, job, projects)
+        if PLACEHOLDER_RE.search(body) or len(body.split()) < 40:
+            subject_h, body_h, _ = validate_email(heuristic["subject"], heuristic["body"], company, job, projects)
+            if len(body_h.split()) >= 40 and not PLACEHOLDER_RE.search(body_h):
+                subject, body = subject_h, body_h
 
     draft = existing or EmailDraft(user_id=user.id, startup_id=company.id)
     draft.founder_id = founder.id if founder else None
@@ -459,8 +530,18 @@ def generate_email(
     draft.recipient_email = recipient_email
     draft.recipient_name = founder.name if founder else ""
     draft.recipient_designation = founder.designation if founder else ""
+    draft.delivery_channel = _delivery_channel(recipient_email, contact_form, contact_page, professional_profile)
+    draft.contact_status = founder.contact_status if founder else "CONTACT_NOT_FOUND"
+    draft.contact_page_url = contact_page
+    draft.contact_form_url = contact_form
+    draft.professional_profile_url = professional_profile
     draft.company_name = company.name
     draft.job_title = job.job_title if job else ""
+    body = _enforce_greeting(body, founder)
+    full_name = ((user.profile.full_name if user.profile else "") or user.full_name or "").strip()
+    if full_name and full_name.lower() not in body[-300:].lower():
+        # Model-written drafts often stop at the ask; a letter must be signed.
+        body = body.rstrip() + "\n\n" + _signature(user)
     draft.subject = subject[:400]
     draft.body = body
     if regenerate:

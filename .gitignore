@@ -14,6 +14,7 @@ htmlcov/
 .env
 .env.*
 !.env.example
+!.env.production.example
 backend/data/
 *.db
 *.sqlite3
@@ -32,3 +33,6 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 *.log
+
+# Celery beat runtime files
+celerybeat-schedule*

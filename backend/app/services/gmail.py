@@ -166,6 +166,8 @@ def _build_raw(from_addr: str, to_addr: str, subject: str, body: str) -> str:
 def send_draft(db: Session, user: User, draft: EmailDraft) -> dict[str, Any]:
     if draft.status == "sent":
         raise GmailError("This email has already been sent")
+    if draft.status != "approved":
+        raise GmailError("Draft must be approved before sending")
     if not draft.recipient_email:
         raise GmailError("No verified recipient address")
 
@@ -246,6 +248,76 @@ def send_draft(db: Session, user: User, draft: EmailDraft) -> dict[str, Any]:
     )
     db.flush()
     return {"simulated": False, "message_id": draft.gmail_message_id, "thread_id": draft.gmail_thread_id}
+
+
+def save_gmail_draft(db: Session, user: User, draft: EmailDraft) -> dict[str, Any]:
+    """Create a Gmail draft without sending it. Requires explicit Gmail OAuth."""
+    if draft.status == "sent":
+        raise GmailError("This email has already been sent")
+    if not draft.recipient_email:
+        raise GmailError("No verified recipient address to place in a Gmail draft")
+
+    account = user.gmail_account
+    if account is None or not account.send_enabled:
+        if settings.gmail_simulation:
+            draft.gmail_draft_id = f"simulated-draft:{secrets.token_hex(8)}"
+            db.add(
+                EmailLog(
+                    draft_id=draft.id,
+                    user_id=user.id,
+                    action="save_gmail_draft",
+                    status="simulated",
+                    detail="GMAIL_SIMULATION enabled — Gmail draft not actually created",
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+            db.flush()
+            return {"simulated": True, "draft_id": draft.gmail_draft_id}
+        raise GmailError("Gmail is not connected. Connect Gmail before creating a draft.")
+
+    token = access_token(account)
+    raw = _build_raw(account.email_address or "me", draft.recipient_email, draft.subject, draft.body)
+    try:
+        with httpx.Client(timeout=45) as client:
+            resp = client.post(
+                f"{GMAIL_API}/drafts",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"message": {"raw": raw}},
+            )
+    except httpx.HTTPError as exc:
+        raise GmailError(f"Network error while creating Gmail draft: {exc}") from exc
+
+    if resp.status_code >= 400:
+        draft.send_error = resp.text[:800]
+        db.add(
+            EmailLog(
+                draft_id=draft.id,
+                user_id=user.id,
+                action="save_gmail_draft",
+                status="error",
+                detail=resp.text[:800],
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+        db.flush()
+        raise GmailError(f"Gmail draft API error {resp.status_code}")
+
+    payload = resp.json()
+    draft.gmail_draft_id = str(payload.get("id") or "")
+    draft.send_error = ""
+    db.add(
+        EmailLog(
+            draft_id=draft.id,
+            user_id=user.id,
+            action="save_gmail_draft",
+            status="ok",
+            detail="Gmail draft created; nothing was sent",
+            provider_response={"draft_id": draft.gmail_draft_id},
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db.flush()
+    return {"simulated": False, "draft_id": draft.gmail_draft_id}
 
 
 def check_replies(db: Session, user: User) -> dict[str, Any]:

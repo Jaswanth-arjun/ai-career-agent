@@ -17,26 +17,37 @@ from app.models import (
 )
 from app.schemas.requests import MatchStatusRequest
 from app.services import audit
-from app.services.matching import recalculate_for_user
+from app.services.matching import QUALITY_RANK, recalculate_for_user
 from app.services.serializers import job_match_out, startup_match_out
 
 router = APIRouter(prefix="/matches", tags=["matches"])
+
+
+def _quality_tiers(minimum: str) -> list[str]:
+    minimum = minimum if minimum in QUALITY_RANK else "weak"
+    floor = QUALITY_RANK[minimum]
+    return [tier for tier, rank in QUALITY_RANK.items() if rank >= floor]
 
 
 @router.get("")
 def list_matches(
     type: str = Query(default="all", pattern="^(all|job|fit|startup)$"),
     min_score: int = Query(default=0, ge=0, le=100),
+    quality: str = Query(default="weak", pattern="^(excellent|strong|moderate|weak|not_relevant)$"),
+    recommended_only: bool = False,
     status: str | None = Query(default=None, max_length=30),
     page: Pagination = Depends(pagination),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     result: dict = {"startup_matches": [], "job_matches": [], "total": 0}
+    tiers = _quality_tiers(quality)
 
     if type in ("all", "fit", "startup"):
         stmt = select(CandidateStartupMatch).where(
-            CandidateStartupMatch.user_id == user.id, CandidateStartupMatch.score >= min_score
+            CandidateStartupMatch.user_id == user.id,
+            CandidateStartupMatch.score >= min_score,
+            CandidateStartupMatch.quality_tier.in_(tiers),
         )
         if status:
             stmt = stmt.where(CandidateStartupMatch.status == status)
@@ -47,7 +58,9 @@ def list_matches(
         result["startup_total"] = int(
             db.execute(
                 select(func.count(CandidateStartupMatch.id)).where(
-                    CandidateStartupMatch.user_id == user.id, CandidateStartupMatch.score >= min_score
+                    CandidateStartupMatch.user_id == user.id,
+                    CandidateStartupMatch.score >= min_score,
+                    CandidateStartupMatch.quality_tier.in_(tiers),
                 )
             ).scalar_one()
         )
@@ -56,19 +69,20 @@ def list_matches(
         stmt = select(CandidateJobMatch).where(
             CandidateJobMatch.user_id == user.id, CandidateJobMatch.score >= min_score
         )
+        if recommended_only:
+            stmt = stmt.where(CandidateJobMatch.recommendation_status.in_(["recommended", "caution"]))
         if status:
             stmt = stmt.where(CandidateJobMatch.status == status)
         rows = list(
             db.execute(stmt.order_by(CandidateJobMatch.score.desc()).offset(page.offset).limit(page.page_size)).scalars()
         )
         result["job_matches"] = [job_match_out(m) for m in rows]
-        result["job_total"] = int(
-            db.execute(
-                select(func.count(CandidateJobMatch.id)).where(
-                    CandidateJobMatch.user_id == user.id, CandidateJobMatch.score >= min_score
-                )
-            ).scalar_one()
+        count_stmt = select(func.count(CandidateJobMatch.id)).where(
+            CandidateJobMatch.user_id == user.id, CandidateJobMatch.score >= min_score
         )
+        if recommended_only:
+            count_stmt = count_stmt.where(CandidateJobMatch.recommendation_status.in_(["recommended", "caution"]))
+        result["job_total"] = int(db.execute(count_stmt).scalar_one())
 
     result["total"] = result.get("startup_total", 0) + result.get("job_total", 0)
     result["page"] = page.page
@@ -78,17 +92,20 @@ def list_matches(
 
 @router.get("/hidden-opportunities")
 def hidden_opportunities(
-    min_score: int = Query(default=40, ge=0, le=100),
+    min_score: int = Query(default=30, ge=0, le=100),
+    quality: str = Query(default="moderate", pattern="^(excellent|strong|moderate|weak|not_relevant)$"),
     page: Pagination = Depends(pagination),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    tiers = _quality_tiers(quality)
     stmt = (
         select(CandidateStartupMatch)
         .where(
             CandidateStartupMatch.user_id == user.id,
             CandidateStartupMatch.score >= min_score,
             CandidateStartupMatch.has_active_job.is_(False),
+            CandidateStartupMatch.quality_tier.in_(tiers),
         )
         .order_by(CandidateStartupMatch.score.desc())
     )
@@ -99,6 +116,7 @@ def hidden_opportunities(
                 CandidateStartupMatch.user_id == user.id,
                 CandidateStartupMatch.score >= min_score,
                 CandidateStartupMatch.has_active_job.is_(False),
+                CandidateStartupMatch.quality_tier.in_(tiers),
             )
         ).scalar_one()
     )
@@ -108,6 +126,7 @@ def hidden_opportunities(
         "page": page.page,
         "page_size": page.page_size,
         "pages": max(1, (total + page.page_size - 1) // page.page_size),
+        "quality": quality,
         "disclaimer": (
             "These companies have no verified published vacancy. Recommendations describe a potential fit only "
             "and never claim that the company is hiring."

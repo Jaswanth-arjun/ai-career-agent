@@ -1,83 +1,100 @@
 # SOURCE_INTEGRATION_STATUS
 
-_Evidence date: 2026-11-28. Live requests were made from this workspace; no
-values below are illustrative._
+_Evidence date: 2026-11-28. Every row below was produced by an actual request
+from this machine (`python -m scripts.source_healthcheck` at ~13:06 UTC and
+`python -m scripts.run_live_discovery` completing at 13:14:54 UTC). No connector
+is described as connected unless a live response succeeded._
 
 ## Live discovery run
 
 | Field | Value |
 | --- | --- |
-| Run ID | `ac077b34-02d5-43c5-8be1-f9fb6ea0c52e` |
+| Run ID | `74091a01-dcdc-475d-bfa4-139a8a326364` |
 | Trigger | `manual-script` |
-| Started | 2026-11-28 11:48:57 UTC |
-| Completed | 2026-11-28 11:54:03 UTC |
-| Duration | 305 s |
-| Sources checked | 18 |
-| Sources failed | 0 |
+| Started / completed | 2026-11-28 13:04:50 → 13:14:54 UTC |
+| Duration | 604 s |
+| Sources checked | 17 |
+| Sources failed | **0** |
 | Sources skipped | 1 (`search_api`, no key) |
-| Companies discovered | 166 |
-| Companies created | 2 |
-| Companies updated | 164 |
+| Companies discovered | 112 |
+| Companies created / updated | **0 / 112** |
 | Jobs discovered | 249 |
-| Jobs created | 0 |
-| Jobs updated | 249 |
+| Jobs created / updated | **0 / 249** |
+| Research | 5 succeeded, 1 failed, 20 founders |
+| Matching | 142 startup matches, 222 job matches |
 | Errors | none |
 
-A previous run (`c827edff-0a03-4e7f-a8d3-c0324d8741f2`, 2026-11-28
-11:43:34–11:47:44 UTC) created 104 companies and 11 jobs, proving first-run
-creation; the second run proved duplicate prevention (only 2 new companies, 0
-new jobs, all others updated).
+A previous run of the same command 40 minutes earlier (`f42261cb`) **created 4
+and updated 108 companies** on the same code path. The completed run finding
+nothing new to create is the duplicate-prevention evidence.
 
 ## Source-by-source status
 
-| Source | Connected? | Access | Last successful fetch | Retrieved (latest run) | Canonical records in DB | Limitations |
-| --- | --- | --- | --- | --- | --- | --- |
-| Greenhouse | **Yes** | Public Board API, no credentials | 2026-11-28 11:49 UTC | 5 companies / 83 jobs (stripe, vercel, figma, airtable, ramp) | 4 companies | Some boards move/404; failed tokens are reported |
-| Lever | **Yes** | Public postings API | 2026-11-28 11:49 UTC | 1 company / 10 jobs (`leverdemo`) | 1 company | Only a demo board is configured; its job titles are not useful company names |
-| Ashby | **Yes** | Public job-board API | 2026-11-28 11:49 UTC | 4 companies / 84 jobs (ramp, openai, linear, posthog) | 4 companies | Board orgs must be supplied; no auto-discovery of new orgs |
-| Hacker News “Who is hiring” | **Yes** | Public Algolia API | 2026-11-28 11:49 UTC | 16 companies / 16 announcements | 16 companies | Announcements, never verified vacancies; prose parsing is conservative and can still drop or misread entries |
-| Product Hunt | **Yes** | Public Atom feed; optional GraphQL | 2026-11-28 11:49 UTC | 30 products | 32 companies | Products are discovery signals, not verified companies; no hiring data; website often unknown |
-| TechCrunch RSS | **Yes** | Public RSS | 2026-11-28 11:49 UTC | 0 | 0 | Current feed had no headline matching the conservative funding/launch parser; connector is real but produced no companies |
-| GitHub public search | **Yes** | GitHub Search API, optional token | 2026-11-28 11:49 UTC | 16 organizations | 16 companies | Organizations only; some are open-source projects/consultancies, not startups; marked unverified |
-| Remotive | **Yes** | Public API | 2026-11-28 11:49 UTC | 13 companies / 16 jobs | 13 companies | Aggregator; listings are remote jobs, not employer-verified at the company site |
-| Arbeitnow | **Yes** | Public API | 2026-11-28 11:49 UTC | 31 companies / 40 jobs | 33 companies | Aggregator; broad European job board, not startup-only |
-| Y Combinator directory | **Yes, with rotating key** | Public Algolia index used by ycombinator.com | 2026-11-28 11:44 UTC | 50 companies | 50 companies | `YC_ALGOLIA_API_KEY` is disabled by default; the current public key expires 2026-11-29. Supply a fresh key and set `ENABLE_SOURCE_YC_DIRECTORY=true` |
-| Brave Search API | **No — not configured** | Requires `BRAVE_SEARCH_API_KEY` | — | 0 (skipped) | 0 | Correctly reported as skipped/not configured; no fake results |
-| Public company websites | **Yes** | Direct public HTML fetch | 2026-11-28 11:49–11:54 UTC | 11 websites validated in this pass (plus earlier passes) | `website_verified=true` for researched sites | Some sites block automated requests or are JS-only; failures are recorded |
+| Source | Connected? | Access / credentials | Last successful fetch | Retrieved (healthcheck) | Limitations |
+| --- | --- | --- | --- | --- | --- |
+| Greenhouse | **Yes** | Public board API, none | 2026-11-28 13:06 UTC | 5 boards → 5 companies, 38 jobs | tokens must be supplied via `GREENHOUSE_BOARDS`; moved boards 404 and are reported |
+| Lever | **Yes** | Public postings API, none | 2026-11-28 13:06 UTC | 1 board → 1 company, 10 jobs | only `leverdemo` is configured; a demo board, useful as a smoke test |
+| Ashby | **Yes** | Public job-board API, none | 2026-11-28 13:06 UTC | 4 orgs → 4 companies, 39 jobs | organizations must be listed in `ASHBY_ORGS`; no auto-discovery of orgs |
+| Hacker News "Who is hiring" | **Yes** | Public Algolia API | 2026-11-28 13:06 UTC | 9 companies, 9 announcements | announcements only, never a verified vacancy; prose parsing is conservative |
+| Product Hunt | **Yes** | Public Atom feed (GraphQL optional) | 2026-11-28 13:06 UTC | 15 products | products are discovery signals, not verified companies; no hiring data |
+| TechCrunch RSS | **Yes** | Public RSS | 2026-11-28 13:06 UTC | 0 companies | nothing on the current feed matched the funding/launch parser; returns zero rather than inventing companies |
+| GitHub public search | **Yes** | GitHub Search API (token optional) | 2026-11-28 13:06 UTC | 9 organizations | results include OSS projects and consultancies; stored `unverified`, never described as hiring |
+| Remotive | **Yes** | Public API | 2026-11-28 13:06 UTC | 12 companies, 15 jobs | aggregator; listings are remote jobs, verified at fetch time only |
+| Arbeitnow | **Yes** | Public API | 2026-11-28 13:06 UTC | 12 companies, 15 jobs | broad European board, not startup-only |
+| Y Combinator directory | **Configured, disabled** | Public Algolia index used by ycombinator.com | last live test 2026-11-28 (earlier pass) | 50 companies then | the public key rotates; enable with a current `YC_ALGOLIA_API_KEY` and `ENABLE_SOURCE_YC_DIRECTORY=true` |
+| Brave Search API | **Not connected** | requires `BRAVE_SEARCH_API_KEY` | — | 0 (skipped) | correctly reported as `not configured`; no fake results |
+| Public company websites | **Yes** | direct HTML fetch | 2026-11-28 13:05–13:14 UTC | 5 researched (1 unreachable) | some sites are JS-only or block automated requests; those failures are recorded on the run |
+| Greenhouse/Lever/Ashby job boards during the pipeline | **Yes** | same as above | 2026-11-28 13:05–13:14 UTC | 249 postings | stale postings absent from a later board response are marked `historical` |
 
-## Canonical database state after the live runs
+### Runs executed after this report (same day, user-requested)
+
+| Run | Sources | Result |
+| --- | --- | --- |
+| `6a4e2524` (343 s) | 17 checked, 0 failed, 1 skipped | 112 companies discovered, **0 created**, 112 updated; 249 jobs, 0 created |
+| `a611720d` (382 s) | 18 checked, **1 failed** (`greenhouse:notion` HTTP 404), 1 skipped | 110 companies discovered, **14 created**, 96 updated; 291 jobs, **117 created**, 174 updated |
+
+Run 2 additionally checked the public Greenhouse boards for Databricks, Discord,
+Coinbase and Instacart (Notion's board token now 404s). New records came from
+Greenhouse (4) and Arbeitnow (10, Germany-focused). Totals after both runs:
+187 startups, 225 source rows, 407 jobs, 31 run records.
+
+## Canonical database after the run
 
 | Metric | Value |
 | --- | --- |
-| Total startup records | 169 |
+| Startup records | 173 at the time of run `74091a01` (187 after the later runs above) |
+| Source rows (`startup_sources`) | 209 |
+| Jobs | 290 — 274 `verified_active`, 16 `hiring_announcement` |
 | `ACTIVE_JOB_FOUND` | 55 |
 | `HIRING_SIGNAL_FOUND` | 16 |
-| `NO_PUBLIC_OPENING_FOUND` | 16 |
-| `VERIFICATION_REQUIRED` | 82 |
-| Founders discovered | 43 |
+| `NO_PUBLIC_OPENING_FOUND` | 17 |
+| `VERIFICATION_REQUIRED` | 85 |
+| Founders | 80 |
 | Founders with a public email | **0** |
 
-Companies by discovery source: Greenhouse 4, Lever 1, Ashby 4, HN 16,
-Remotive 13, Arbeitnow 33, Product Hunt 32, GitHub 16, YC 50.
+Companies by discovery source: YC 50, Arbeitnow 33, Product Hunt 33, GitHub 19,
+Hacker News 16, Remotive 13, Ashby 4, Greenhouse 4, Lever 1.
 
 ## Credential / configuration requirements
 
 | Variable | Needed for | Current state |
 | --- | --- | --- |
-| `BRAVE_SEARCH_API_KEY` | Brave Search connector | **Missing**; source is skipped |
-| `YC_ALGOLIA_API_KEY` | YC directory | Supplied only for the live run; default blank |
-| `PRODUCT_HUNT_TOKEN` | Product Hunt GraphQL API | Optional; public feed works without it |
-| `GITHUB_API_TOKEN` | Higher GitHub search rate limits | Optional; public search works without it |
-| `OPENAI_API_KEY` | LLM extraction/email writing | Present in this environment; results tagged `llm` |
-| `GOOGLE_CLIENT_ID/SECRET` | Real Gmail sending | Missing; sending not attempted |
-| `GITHUB_CLIENT_ID/SECRET` | GitHub OAuth | Missing; public-username mode used |
+| `BRAVE_SEARCH_API_KEY` | Brave Search connector | **missing** — source skipped |
+| `YC_ALGOLIA_API_KEY` | YC directory | not set — source disabled |
+| `PRODUCT_HUNT_TOKEN` | Product Hunt GraphQL instead of the Atom feed | optional; feed works without it |
+| `GITHUB_API_TOKEN` | higher GitHub search rate limits | optional; public search works without it |
+| `OPENAI_API_KEY` | LLM extraction and email writing | present in the local `.env`; the API reports `ai_mode: llm` |
+| `GOOGLE_CLIENT_ID/SECRET` | real Gmail sending | not set — no send attempted |
+| `GITHUB_CLIENT_ID/SECRET` | GitHub OAuth | not set for the tested flow; public-username mode used |
+| `YC_ALGOLIA_APP_ID`, `YC_ALGOLIA_INDEX` | YC directory | default app id present |
 
 ## What is *not* claimed
 
-- No source is marked connected unless a live request succeeded.
-- TechCrunch returned zero records; it is not described as producing companies
-  on this run.
-- GitHub organizations are not automatically “startups”.
-- YC remains disabled by default because its public key rotates.
-- Brave Search is not “integrated” in this environment; it is implemented and
-  waiting for configuration.
+- No source is marked connected unless a live request from this machine
+  succeeded today.
+- TechCrunch produced **zero** companies today; it is not described as
+  producing records.
+- GitHub organizations are not automatically startups.
+- YC is disabled by default; its public key rotates.
+- Brave Search is implemented but **not connected** in this environment.
+- No founder email address was found or inferred; 0 of 80.

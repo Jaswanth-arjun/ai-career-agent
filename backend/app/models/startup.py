@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import GUID, Base, EmbeddingType, JSONType, TimestampMixin, UUIDMixin
@@ -47,10 +47,18 @@ class StartupCompany(Base, UUIDMixin, TimestampMixin):
     )
     website_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     last_job_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    opening_checks: Mapped[list | None] = mapped_column(JSONType(), default=list)
     verification_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_researched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Founder discovery outcome for this company: '' (not run), VERIFIED,
+    # PARTIALLY_VERIFIED or NOT_FOUND. Absence of rows alone is never a verdict.
+    founder_discovery_status: Mapped[str] = mapped_column(
+        String(40), default="", server_default=text("''"), nullable=False, index=True
+    )
+    founder_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    founder_checked_urls: Mapped[list | None] = mapped_column(JSON, default=list)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     research_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     embedding: Mapped[list | None] = mapped_column(EmbeddingType(), nullable=True)
@@ -135,6 +143,40 @@ class Founder(Base, UUIDMixin, TimestampMixin):
     research_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     location: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    # VERIFIED_PUBLIC_EMAIL | UNVERIFIED_EMAIL | CONTACT_FORM_AVAILABLE |
+    # PROFILE_ONLY | CONTACT_NOT_FOUND
+    contact_status: Mapped[str] = mapped_column(
+        String(60),
+        default="CONTACT_NOT_FOUND",
+        server_default="CONTACT_NOT_FOUND",
+        nullable=False,
+        index=True,
+    )
+    contact_page_url: Mapped[str] = mapped_column(
+        String(800), default="", server_default=text("''"), nullable=False
+    )
+    contact_form_url: Mapped[str] = mapped_column(
+        String(800), default="", server_default=text("''"), nullable=False
+    )
+    unverified_email: Mapped[str] = mapped_column(
+        String(320), default="", server_default=text("''"), nullable=False
+    )
+    # ---------- identity evidence ----------
+    # VERIFIED | PARTIALLY_VERIFIED | UNVERIFIED (NOT_FOUND lives on the company)
+    verification_status: Mapped[str] = mapped_column(
+        String(30), default="UNVERIFIED", server_default="UNVERIFIED", nullable=False, index=True
+    )
+    official_website: Mapped[str] = mapped_column(
+        String(600), default="", server_default=text("''"), nullable=False
+    )
+    evidence_url: Mapped[str] = mapped_column(
+        String(800), default="", server_default=text("''"), nullable=False
+    )
+    evidence_excerpt: Mapped[str] = mapped_column(
+        Text, default="", server_default=text("''"), nullable=False
+    )
+    discovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     startup = relationship("StartupCompany", back_populates="founders")
     contacts = relationship("FounderContact", back_populates="founder", cascade="all, delete-orphan")

@@ -27,6 +27,7 @@ from app.models import (
 )
 from app.services.ai.prompts import MATCH_SCHEMA, MATCH_SYSTEM, match_prompt
 from app.services.ai.provider import embed_text, get_provider
+from app.services.job_relevance import analyze_job, apply_relevance_penalty, job_quality_tier
 from app.services.text import (
     canonical_skill,
     cosine,
@@ -70,6 +71,81 @@ LABELS = {
     "product": "Startup product relevance",
     "contribution": "Potential contribution",
 }
+
+QUALITY_RANK = {
+    "not_relevant": 0,
+    "weak": 1,
+    "moderate": 2,
+    "strong": 3,
+    "excellent": 4,
+}
+
+FAMILY_EVIDENCE = {
+    "mobile": ("ios", "swift", "android", "kotlin", "flutter", "react native"),
+    "ai_ml": ("ai", "ml", "machine learning", "deep learning", "llm", "pytorch", "tensorflow", "openai", "nlp"),
+    "frontend": ("react", "javascript", "typescript", "html", "css", "vue", "angular"),
+    "backend": ("java", "spring", "python", "fastapi", "django", "flask", "node.js", "rest api", "api"),
+    "fullstack": ("react", "java", "python", "spring", "node.js", "fastapi"),
+    "data": ("sql", "pandas", "numpy", "postgresql", "mysql", "analytics"),
+    "devops": ("docker", "kubernetes", "aws", "azure", "gcp", "terraform"),
+    "qa": ("pytest", "selenium", "playwright", "cypress"),
+}
+
+
+def _job_location_eligible(preferred: list[str], job: Job) -> bool:
+    location = (job.location or "").lower()
+    if any(pref and pref.lower() in location for pref in preferred):
+        return True
+    if job.is_remote:
+        if any(term in location for term in ("worldwide", "anywhere", "global", "remote - india", "india remote")):
+            return True
+        if not location:
+            return True
+        restricted = (
+            "usa", "u.s.", "united states", "canada", "latam", "emea", "europe", "uk",
+            "germany", "berlin", "munich", "london", "australia", "singapore", "japan",
+            "new york", "san francisco", "seattle", "austin", "boston",
+        )
+        if "remote" in location and not any(term in location for term in restricted):
+            return True
+    return False
+
+
+def _role_family_supported(snapshot: CandidateSnapshot, role_family: str, matched: list[str], projects: list[dict]) -> bool:
+    aliases = FAMILY_EVIDENCE.get(role_family)
+    if not aliases:
+        return True
+    skills = set(snapshot.skills) | {m.lower() for m in matched}
+    if any(alias in skills for alias in aliases):
+        return True
+    project_families: set[str] = set()
+    for project in snapshot.projects:
+        project_families |= skill_families(project.technologies)
+    for ref in projects:
+        project_families |= set(ref.get("shared_families") or [])
+    return role_family in project_families
+
+
+STACK_FAMILIES: dict[str, tuple[str, ...]] = {
+    "frontend": ("react", "reactjs", "next.js", "nextjs", "vue", "angular", "svelte", "tailwind", "html", "css", "javascript", "typescript"),
+    "java_backend": ("java", "spring", "spring boot", "spring-boot", "hibernate", "jpa", "maven", "gradle"),
+    "python_backend": ("python", "fastapi", "django", "flask", "uvicorn", "sqlalchemy", "pydantic"),
+    "node_backend": ("node.js", "nodejs", "express", "nestjs", "nest.js"),
+    "data": ("sql", "postgresql", "postgres", "mysql", "sqlite", "supabase", "mongodb", "redis", "pandas", "numpy"),
+    "ai": ("openai", "openai api", "llm", "rag", "langchain", "machine learning", "deep learning", "nlp", "pytorch", "tensorflow", "transformers"),
+    "infra": ("docker", "kubernetes", "aws", "azure", "gcp", "google cloud", "ci/cd", "terraform", "linux"),
+    "mobile": ("flutter", "android", "ios", "react native"),
+    "qa": ("pytest", "selenium", "playwright", "cypress", "test automation"),
+}
+
+
+def skill_families(technologies: list[str]) -> set[str]:
+    joined = " ".join(str(t).lower() for t in technologies or [])
+    families: set[str] = set()
+    for family, aliases in STACK_FAMILIES.items():
+        if any(alias in joined for alias in aliases):
+            families.add(family)
+    return families
 
 
 @dataclass
@@ -193,17 +269,20 @@ def _project_relevance(
     if not snapshot.projects:
         return 0.0, []
     target_skills_set = {canonical_skill(s).lower() for s in target_skills if str(s).strip()}
-    scored: list[tuple[float, ProjectRef, list[str]]] = []
+    target_families = skill_families(target_skills) | skill_families(target_text.split()[:60])
+    scored: list[tuple[float, ProjectRef, list[str], list[str]]] = []
     for project in snapshot.projects:
         sim = cosine(project.embedding, _embed_cached(target_text)) if project.embedding else 0.0
         proj_skills = {canonical_skill(t).lower() for t in project.technologies}
         overlap = len(proj_skills & target_skills_set) / max(1, len(target_skills_set)) if target_skills_set else 0.0
+        proj_families = skill_families(project.technologies)
+        family_overlap = len(proj_families & target_families) / max(1, len(target_families)) if target_families else 0.0
         text_overlap = keyword_overlap_score(
             " ".join([project.description, " ".join(project.technologies)]), target_text, max_terms=25
         )
         quality_norm = min(1.0, project.quality / 100.0)
-        score = 0.42 * sim + 0.30 * overlap + 0.16 * text_overlap + 0.12 * quality_norm
-        scored.append((score, project, sorted(proj_skills & target_skills_set)))
+        score = 0.38 * sim + 0.22 * overlap + 0.18 * family_overlap + 0.12 * text_overlap + 0.10 * quality_norm
+        scored.append((score, project, sorted(proj_skills & target_skills_set), sorted(proj_families & target_families)))
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[:k]
     best = top[0][0] if top else 0.0
@@ -215,14 +294,19 @@ def _project_relevance(
             "url": p.url,
             "technologies": p.technologies[:8],
             "shared_technologies": shared,
+            "shared_families": families,
             "why": (
                 f"Built with {', '.join(shared[:4])}, which this role/company also uses."
                 if shared
-                else truncate(p.description, 160) or "Repository analysed from GitHub evidence."
+                else (
+                    f"Uses the same stack area ({', '.join(f.replace('_', ' ') for f in families[:3])})."
+                    if families
+                    else truncate(p.description, 160) or "Repository analysed from GitHub evidence."
+                )
             ),
             "ownership": p.ownership,
         }
-        for _, p, shared in top
+        for _, p, shared, families in top
         if _ > 0.05
     ]
     return round(blended, 4), refs
@@ -314,6 +398,12 @@ def _employment_ok(snapshot: CandidateSnapshot, job: Job) -> bool:
 def score_job(snapshot: CandidateSnapshot, job: Job, weights: dict[str, float] | None = None) -> dict[str, Any]:
     w = weights or DEFAULT_JOB_WEIGHTS
     text = f"{job.job_title} {job.job_description[:6000]}"
+    relevance = analyze_job(
+        job,
+        graduation_year=snapshot.graduation_year,
+        years_experience=snapshot.years_experience,
+        preferred_locations=snapshot.preferred_locations,
+    )
     skills_score, matched, missing = _skill_match(
         snapshot, job.required_skills or [], job.preferred_skills or [], text
     )
@@ -333,7 +423,28 @@ def score_job(snapshot: CandidateSnapshot, job: Job, weights: dict[str, float] |
         "location": round(loc, 4),
     }
     total = sum(w.get(k, 0) * v for k, v in subscores.items())
-    score = round(max(0.0, min(1.0, total)) * 100, 1)
+    raw_score = round(max(0.0, min(1.0, total)) * 100, 1)
+    location_eligible = _job_location_eligible(snapshot.preferred_locations, job)
+    direct_project = any(
+        ref.get("shared_technologies") or ref.get("shared_families") for ref in project_refs
+    )
+    if relevance["recommendation_status"] == "recommended":
+        if not matched and not direct_project:
+            relevance["recommendation_status"] = "caution"
+            relevance["recommendation_reasons"].append(
+                "Caution: no direct skill or verified-project evidence for this role."
+            )
+        if not _role_family_supported(snapshot, relevance["role_family"], matched, project_refs):
+            relevance["recommendation_status"] = "caution"
+            relevance["recommendation_reasons"].append(
+                f"Caution: no direct {relevance['role_family']} skill or project evidence for this role."
+            )
+        if not location_eligible:
+            relevance["recommendation_reasons"].append(
+                "Location warning: not in the candidate's preferred locations; relocation/remote discussion required."
+            )
+    score = apply_relevance_penalty(raw_score, relevance)
+    quality_tier = job_quality_tier(score, relevance["recommendation_status"])
 
     evidence = [
         f"{len(matched)} of {len(matched) + len(missing)} detected requirements matched",
@@ -343,6 +454,7 @@ def score_job(snapshot: CandidateSnapshot, job: Job, weights: dict[str, float] |
     ]
     if job.last_verified_at:
         evidence.append(f"Vacancy verified at source on {job.last_verified_at:%d %b %Y}")
+    evidence.extend(relevance["recommendation_reasons"][:6])
 
     confidence = 0.55
     if job.required_skills:
@@ -353,11 +465,16 @@ def score_job(snapshot: CandidateSnapshot, job: Job, weights: dict[str, float] |
         confidence += 0.1
     if job.status != "verified_active":
         confidence -= 0.1
+    if relevance["recommendation_status"] == "rejected":
+        confidence -= 0.2
 
-    explanation = _explain_job(job, subscores, matched, missing, project_refs, experience_note, loc)
+    explanation = _explain_job(
+        job, subscores, matched, missing, project_refs, experience_note, loc, relevance
+    )
 
     return {
         "score": score,
+        "raw_score": raw_score,
         "subscores": subscores,
         "weights": w,
         "matched_skills": matched,
@@ -369,15 +486,32 @@ def score_job(snapshot: CandidateSnapshot, job: Job, weights: dict[str, float] |
         "has_vacancy": job.status == "verified_active",
         "eligibility_notes": experience_note,
         "employment_ok": _employment_ok(snapshot, job),
+        "recommendation_status": relevance["recommendation_status"],
+        "quality_tier": quality_tier,
+        "rejection_reasons": relevance["rejection_reasons"],
+        "recommendation_reasons": relevance["recommendation_reasons"],
+        "seniority_level": relevance["seniority_level"],
+        "role_family": relevance["role_family"],
+        "required_experience_years": relevance["required_experience_years"],
+        "is_technical": relevance["is_technical"],
+        "is_fresher_friendly": relevance["is_fresher_friendly"],
+        "graduation_eligible": relevance["graduation_eligible"],
+        "location_eligible": location_eligible,
+        "employment_category": relevance["employment_category"],
     }
 
 
-def _explain_job(job: Job, subs: dict[str, float], matched: list[str], missing: list[str], projects: list[dict], exp_note: str, loc: float) -> str:
-    lines = [
-        f"**{job.job_title}** at **{job.company_name}** scores {sum(subs.values()) and round(sum(subs.values()) / len(subs) * 100)}% on the weighted model."
-        if False
-        else f"Match breakdown for **{job.job_title}** at **{job.company_name}**:",
-    ]
+def _explain_job(
+    job: Job,
+    subs: dict[str, float],
+    matched: list[str],
+    missing: list[str],
+    projects: list[dict],
+    exp_note: str,
+    loc: float,
+    relevance: dict[str, Any],
+) -> str:
+    lines = [f"Match breakdown for **{job.job_title}** at **{job.company_name}**:"]
     top = sorted(subs.items(), key=lambda kv: kv[1], reverse=True)[:3]
     lines.append("Strongest signals: " + ", ".join(f"{LABELS.get(k, k)} ({v:.0%})" for k, v in top) + ".")
     if matched:
@@ -388,12 +522,77 @@ def _explain_job(job: Job, subs: dict[str, float], matched: list[str], missing: 
         p = projects[0]
         lines.append(f"Most relevant project: **{p['name']}** — {p['why']}")
     lines.append(exp_note)
+    lines.append(
+        f"Seniority: {relevance['seniority_level']} · role family: {relevance['role_family']} · "
+        f"experience: {relevance['required_experience_years'] if relevance['required_experience_years'] is not None else 'not stated'} · "
+        f"fresher-friendly: {'yes' if relevance['is_fresher_friendly'] else 'not established'}."
+    )
     if job.status == "verified_active":
         lines.append("A live vacancy was verified at the source when this match was calculated.")
     else:
         lines.append("No verified live vacancy — this is an inference based on a public announcement.")
+    if relevance["recommendation_status"] == "rejected":
+        lines.append("Rejected: " + "; ".join(relevance["rejection_reasons"]))
+    elif relevance["recommendation_status"] == "caution":
+        lines.append("Caution: " + "; ".join(relevance["recommendation_reasons"][:4]))
+    else:
+        lines.append("Recommended: " + "; ".join(relevance["recommendation_reasons"][:4]))
     lines.append(f"Location fit {loc:.0%}.")
     return "\n\n".join(lines)
+
+
+def _fit_quality(
+    score: float,
+    company: StartupCompany,
+    techs: list[str],
+    matched: list[str],
+    projects: list[dict],
+    contributions: list[str],
+) -> tuple[str, list[str], list[str]]:
+    product_text = (company.product or company.description or "").strip()
+    has_product = len(product_text) >= 40
+    has_tech = bool(company.technologies or techs)
+    has_skill = bool(matched)
+    has_project = any(p.get("shared_families") or p.get("shared_technologies") for p in projects)
+    has_contribution = bool(contributions) and not contributions[0].startswith("No project evidence")
+
+    reasons: list[str] = []
+    gaps: list[str] = []
+    if has_product:
+        reasons.append("The company's actual product/description is recorded.")
+    else:
+        gaps.append("No substantive product/description evidence was captured.")
+    if has_tech:
+        reasons.append("Technical stack/activity evidence is present.")
+    else:
+        gaps.append("No technical stack or engineering activity evidence.")
+    if has_skill:
+        reasons.append("Candidate skills overlap with the company's stack.")
+    else:
+        gaps.append("No direct candidate skill overlap.")
+    if has_project:
+        reasons.append("A verified GitHub project shares a stack family with the company.")
+    else:
+        gaps.append("No verified project with a direct stack overlap.")
+    if has_contribution:
+        reasons.append("A concrete contribution area was derived from the project evidence.")
+    else:
+        gaps.append("No concrete contribution area could be supported.")
+
+    if not has_product or score < 20 or (not has_skill and not has_project):
+        tier = "not_relevant"
+    elif score >= 65 and has_skill and has_project:
+        tier = "excellent"
+    elif score >= 50 and (has_skill or has_project) and (has_tech or has_product):
+        tier = "strong"
+    elif score >= 35 and (has_skill or has_project or has_tech):
+        tier = "moderate"
+    else:
+        tier = "weak"
+
+    if tier == "not_relevant":
+        reasons.append("Not recommended: evidence is insufficient or irrelevant.")
+    return tier, reasons, gaps
 
 
 def score_startup(
@@ -456,6 +655,9 @@ def score_startup(
         confidence += 0.1
 
     explanation = _explain_fit(company, subscores, matched, project_refs, contributions, active_jobs)
+    quality_tier, quality_reasons, evidence_gaps = _fit_quality(
+        score, company, techs, matched, project_refs, contributions
+    )
 
     return {
         "score": score,
@@ -472,6 +674,9 @@ def score_startup(
         "has_active_job": bool(active_jobs),
         "active_job_count": len(active_jobs),
         "opportunity_type": "job_match" if active_jobs else "potential_fit",
+        "quality_tier": quality_tier,
+        "quality_reasons": quality_reasons,
+        "evidence_gaps": evidence_gaps,
     }
 
 
@@ -489,16 +694,20 @@ def _startup_experience_score(snapshot: CandidateSnapshot, company: StartupCompa
 def _contribution_score(snapshot: CandidateSnapshot, projects: list[dict], techs: list[str], company: StartupCompany) -> float:
     if not snapshot.projects:
         return 0.15
-    tech_set = {t.lower() for t in techs}
+    company_families = skill_families(techs + [company.description or "", company.product or ""])
     overlap = 0
+    family_overlap = 0
     for p in snapshot.projects:
-        if {t.lower() for t in p.technologies} & tech_set:
+        if {t.lower() for t in p.technologies} & {t.lower() for t in techs}:
             overlap += 1
+        if skill_families(p.technologies) & company_families:
+            family_overlap += 1
     base = overlap / max(1, len(snapshot.projects))
-    product_bonus = 0.15 if any("ai" in (t or "").lower() for t in techs) and any(
-        "ai" in (p.business_relevance or "").lower() for p in snapshot.projects
+    family_base = family_overlap / max(1, len(snapshot.projects))
+    product_bonus = 0.15 if "ai" in company_families and any(
+        "ai" in skill_families(p.technologies) for p in snapshot.projects
     ) else 0.0
-    return round(min(1.0, 0.45 * base + 0.4 * (1 if projects else 0) + product_bonus), 4)
+    return round(min(1.0, 0.35 * base + 0.45 * family_base + 0.2 * (1 if projects else 0) + product_bonus), 4)
 
 
 def _infer_role(snapshot: CandidateSnapshot, company: StartupCompany, techs: list[str]) -> str:
@@ -520,16 +729,38 @@ def _infer_role(snapshot: CandidateSnapshot, company: StartupCompany, techs: lis
     return "Software Engineering Intern"
 
 
+FAMILY_CONTRIBUTION = {
+    "frontend": "frontend UI work (React/Next.js/Tailwind) and the API contracts behind it",
+    "java_backend": "Spring Boot/Java service work, APIs and integrations",
+    "python_backend": "Python/FastAPI API endpoints, data plumbing and background jobs",
+    "node_backend": "Node.js/Express API work and integrations",
+    "data": "SQL/PostgreSQL data modelling, queries and reporting",
+    "ai": "LLM/agent integration, prompt handling and AI-assisted workflows",
+    "infra": "Docker/CI deployment and operational tooling",
+    "mobile": "mobile client work and API integration",
+    "qa": "automated tests and quality tooling",
+}
+
+
 def _contribution_bullets(snapshot: CandidateSnapshot, company: StartupCompany, techs: list[str], projects: list[dict]) -> list[str]:
     bullets: list[str] = []
-    for p in projects[:2]:
+    company_families = skill_families(techs + [company.description or "", company.product or ""])
+    for p in projects[:3]:
+        shared_families = p.get("shared_families") or sorted(
+            skill_families(p.get("technologies") or []) & company_families
+        )
         shared = p.get("shared_technologies") or []
         if shared:
             bullets.append(
                 f"{p['name']} uses {', '.join(shared[:3])} — the same stack area as {company.name}'s product."
             )
-    if any("ai" in (t or "").lower() for t in techs) and snapshot.projects:
-        ai_projects = [p for p in snapshot.projects if any("ai" in t.lower() for t in p.technologies)]
+        elif shared_families:
+            areas = ", ".join(FAMILY_CONTRIBUTION.get(f, f) for f in shared_families[:2])
+            bullets.append(
+                f"{p['name']} gives direct evidence for {areas} at {company.name}."
+            )
+    if "ai" in company_families and snapshot.projects:
+        ai_projects = [p for p in snapshot.projects if "ai" in skill_families(p.technologies)]
         if ai_projects:
             bullets.append(f"AI project experience ({ai_projects[0].name}) could support AI-facing product work.")
     if not bullets and snapshot.projects:
@@ -538,7 +769,7 @@ def _contribution_bullets(snapshot: CandidateSnapshot, company: StartupCompany, 
         )
     if not bullets:
         bullets.append("No project evidence available yet — connect GitHub to strengthen this assessment.")
-    return bullets[:4]
+    return list(dict.fromkeys(bullets))[:4]
 
 
 def _explain_fit(
@@ -614,14 +845,19 @@ def recalculate_for_user(db: Session, user: User, company_limit: int = 250, use_
     }
 
     now = datetime.now(timezone.utc)
-    stats = {
+    stats: dict[str, Any] = {
         "ok": True,
         "companies_considered": len(companies),
         "startup_matches": 0,
         "job_matches": 0,
+        "recommended_jobs": 0,
+        "caution_jobs": 0,
+        "rejected_jobs": 0,
         "new_strong": 0,
         "notified": 0,
         "llm_used": 0,
+        "startup_tiers": {},
+        "job_tiers": {},
     }
     notify_queue: list[dict[str, Any]] = []
 
@@ -632,8 +868,6 @@ def recalculate_for_user(db: Session, user: User, company_limit: int = 250, use_
             j for j in company.jobs if j.is_active and j.status in {"verified_active", "hiring_announcement"}
         ]
         fit = score_startup(snapshot, company, active_jobs, fit_w)
-        if fit["score"] < max(20, min_score - 25):
-            continue
 
         match = existing_startup_matches.get(company.id)
         is_new = match is None
@@ -655,6 +889,9 @@ def recalculate_for_user(db: Session, user: User, company_limit: int = 250, use_
         match.has_active_job = fit["has_active_job"]
         match.active_job_count = fit["active_job_count"]
         match.confidence = fit["confidence"]
+        match.quality_tier = fit["quality_tier"]
+        match.quality_reasons = fit["quality_reasons"]
+        match.evidence_gaps = fit["evidence_gaps"]
         match.weights_version = WEIGHTS_VERSION
         match.calculated_at = now
         match.ai_mode = "heuristic"
@@ -663,7 +900,8 @@ def recalculate_for_user(db: Session, user: User, company_limit: int = 250, use_
         match.is_new = is_new or fit["score"] >= previous_score + 5
         db.flush()
         stats["startup_matches"] += 1
-        if match.is_new and match.score >= max(min_score, 65):
+        stats["startup_tiers"][fit["quality_tier"]] = stats["startup_tiers"].get(fit["quality_tier"], 0) + 1
+        if match.is_new and match.score >= max(min_score, 65) and fit["quality_tier"] in {"excellent", "strong"}:
             stats["new_strong"] += 1
             notify_queue.append(
                 {
@@ -671,14 +909,12 @@ def recalculate_for_user(db: Session, user: User, company_limit: int = 250, use_
                     "title": f"Strong fit: {company.name} ({match.score:.0f}%)",
                     "body": fit["explanation"][:400],
                     "link": f"/startups/{company.id}",
-                    "meta": {"startup_id": company.id, "score": match.score},
+                    "meta": {"startup_id": company.id, "score": match.score, "quality": fit["quality_tier"]},
                 }
             )
 
         for job in active_jobs:
             jm = score_job(snapshot, job, job_w)
-            if jm["score"] < max(15, min_score - 30):
-                continue
             match_row = existing_job_matches.get(job.id)
             if match_row is None:
                 match_row = CandidateJobMatch(user_id=user.id, job_id=job.id)
@@ -694,20 +930,43 @@ def recalculate_for_user(db: Session, user: User, company_limit: int = 250, use_
             match_row.eligibility_notes = jm["eligibility_notes"]
             match_row.has_vacancy = jm["has_vacancy"]
             match_row.confidence = jm["confidence"]
+            match_row.recommendation_status = jm["recommendation_status"]
+            match_row.quality_tier = jm["quality_tier"]
+            match_row.rejection_reasons = jm["rejection_reasons"]
+            match_row.recommendation_reasons = jm["recommendation_reasons"]
+            match_row.seniority_level = jm["seniority_level"]
+            match_row.role_family = jm["role_family"]
+            match_row.required_experience_years = jm["required_experience_years"]
+            match_row.is_technical = jm["is_technical"]
+            match_row.is_fresher_friendly = jm["is_fresher_friendly"]
+            match_row.graduation_eligible = jm["graduation_eligible"]
+            match_row.location_eligible = jm["location_eligible"]
+            match_row.employment_category = jm["employment_category"]
             match_row.calculated_at = now
             match_row.ai_mode = "heuristic"
             if match_row.status in (None, ""):
                 match_row.status = "new"
             db.flush()
             stats["job_matches"] += 1
-            if jm["score"] >= max(min_score, 65) and (prev == 0 or jm["score"] >= prev + 5):
+            stats["job_tiers"][jm["quality_tier"]] = stats["job_tiers"].get(jm["quality_tier"], 0) + 1
+            if jm["recommendation_status"] == "recommended":
+                stats["recommended_jobs"] += 1
+            elif jm["recommendation_status"] == "caution":
+                stats["caution_jobs"] += 1
+            else:
+                stats["rejected_jobs"] += 1
+            if (
+                jm["recommendation_status"] == "recommended"
+                and jm["score"] >= max(min_score, 60)
+                and (prev == 0 or jm["score"] >= prev + 5)
+            ):
                 notify_queue.append(
                     {
                         "type": "new_job",
-                        "title": f"New match: {job.job_title} at {company.name}",
+                        "title": f"Fresher-friendly match: {job.job_title} at {company.name}",
                         "body": f"{jm['score']:.0f}% fit · {job.location or 'location unspecified'}",
                         "link": f"/jobs?highlight={job.id}",
-                        "meta": {"job_id": job.id, "score": jm["score"]},
+                        "meta": {"job_id": job.id, "score": jm["score"], "quality": jm["quality_tier"]},
                     }
                 )
 
@@ -786,6 +1045,9 @@ def rescore_startup_match(db: Session, user: User, match: CandidateStartupMatch)
     match.score = fit["score"]
     match.subscores = fit["subscores"]
     match.explanation = fit["explanation"]
+    match.quality_tier = fit["quality_tier"]
+    match.quality_reasons = fit["quality_reasons"]
+    match.evidence_gaps = fit["evidence_gaps"]
     match.calculated_at = datetime.now(timezone.utc)
     db.flush()
     return match

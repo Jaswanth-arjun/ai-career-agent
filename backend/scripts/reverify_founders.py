@@ -1,0 +1,78 @@
+"""Re-verify existing founder rows through the real evidence pipeline.
+
+1. Purges rows that are not people or not leadership roles (legacy heuristic junk).
+2. Re-runs discover_founders(force=True) for companies that have founder rows or a
+   verdict, so every remaining row carries a source URL and an evidence excerpt.
+
+Run from backend/:  python -m scripts.reverify_founders [--limit N]
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sqlalchemy import select  # noqa: E402
+
+from app.db.session import SessionLocal  # noqa: E402
+from app.models import Founder, StartupCompany  # noqa: E402
+from app.services.founders import (  # noqa: E402
+    discover_founders,
+    is_leadership_designation,
+    is_person_name,
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=60)
+    args = parser.parse_args()
+
+    db = SessionLocal()
+    try:
+        purged = 0
+        for founder in db.execute(select(Founder)).scalars().all():
+            if is_person_name(founder.name) and is_leadership_designation(founder.designation or ""):
+                continue
+            try:
+                db.delete(founder)
+                db.flush()
+                purged += 1
+            except Exception:
+                db.rollback()
+        db.commit()
+        print(f"purged non-leadership / non-person rows: {purged}")
+
+        company_ids = {f.startup_id for f in db.execute(select(Founder)).scalars().all()}
+        companies = list(
+            db.execute(
+                select(StartupCompany).where(
+                    (StartupCompany.id.in_(company_ids))
+                    | (StartupCompany.founder_discovery_status != "")
+                )
+            ).scalars()
+        )
+        print(f"companies to re-verify: {len(companies)}")
+
+        for index, company in enumerate(companies[: args.limit], start=1):
+            try:
+                result = discover_founders(db, company, force=True)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                print(f"  [{index}/{len(companies)}] {company.name}: ERROR {exc}")
+                continue
+            print(
+                f"  [{index}/{len(companies)}] {company.name:<26} "
+                f"{result.get('status'):<20} founders={result.get('founders')} "
+                f"pages={len(result.get('pages') or [])}"
+            )
+        return 0
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

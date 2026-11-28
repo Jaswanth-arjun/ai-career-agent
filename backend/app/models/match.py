@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import GUID, Base, JSONType, TimestampMixin, UUIDMixin
@@ -34,6 +34,12 @@ class CandidateStartupMatch(Base, UUIDMixin, TimestampMixin):
     has_active_job: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     active_job_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    # excellent | strong | moderate | weak | not_relevant
+    quality_tier: Mapped[str] = mapped_column(
+        String(30), default="unrated", server_default="unrated", nullable=False, index=True
+    )
+    quality_reasons: Mapped[list | None] = mapped_column(JSONType(), default=list)
+    evidence_gaps: Mapped[list | None] = mapped_column(JSONType(), default=list)
     # new | saved | dismissed | contacted
     status: Mapped[str] = mapped_column(String(30), default="new", nullable=False, index=True)
     is_new: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -68,6 +74,36 @@ class CandidateJobMatch(Base, UUIDMixin, TimestampMixin):
     eligibility_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     has_vacancy: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    # recommended | caution | rejected
+    recommendation_status: Mapped[str] = mapped_column(
+        String(30), default="recommended", server_default="recommended", nullable=False, index=True
+    )
+    # excellent | strong | moderate | weak | not_relevant
+    quality_tier: Mapped[str] = mapped_column(
+        String(30), default="unrated", server_default="unrated", nullable=False
+    )
+    rejection_reasons: Mapped[list | None] = mapped_column(JSONType(), default=list)
+    recommendation_reasons: Mapped[list | None] = mapped_column(JSONType(), default=list)
+    seniority_level: Mapped[str] = mapped_column(
+        String(40), default="", server_default=text("''"), nullable=False
+    )
+    role_family: Mapped[str] = mapped_column(
+        String(40), default="other", server_default="other", nullable=False
+    )
+    required_experience_years: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_technical: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+    is_fresher_friendly: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    graduation_eligible: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    location_eligible: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+    employment_category: Mapped[str] = mapped_column(
+        String(40), default="unknown", server_default="unknown", nullable=False
+    )
     status: Mapped[str] = mapped_column(String(30), default="new", nullable=False, index=True)
     calculated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ai_mode: Mapped[str] = mapped_column(String(32), default="heuristic", nullable=False)

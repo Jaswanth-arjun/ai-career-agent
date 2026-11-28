@@ -23,6 +23,7 @@ def list_jobs(
     source: str | None = Query(default=None, max_length=60),
     remote: bool | None = None,
     min_score: int | None = Query(default=None, ge=0, le=100),
+    recommendation: str = Query(default="recommended", pattern="^(all|recommended|caution|rejected)$"),
     matched_only: bool = False,
     page: Pagination = Depends(pagination),
     user: User = Depends(get_current_user),
@@ -47,10 +48,17 @@ def list_jobs(
 
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
 
-    if matched_only or min_score is not None:
+    needs_match_filter = matched_only or min_score is not None or recommendation != "all"
+    if needs_match_filter:
         match_stmt = select(CandidateJobMatch).where(CandidateJobMatch.user_id == user.id)
         if min_score is not None:
             match_stmt = match_stmt.where(CandidateJobMatch.score >= min_score)
+        if recommendation == "recommended":
+            match_stmt = match_stmt.where(CandidateJobMatch.recommendation_status == "recommended")
+        elif recommendation == "caution":
+            match_stmt = match_stmt.where(CandidateJobMatch.recommendation_status.in_(["recommended", "caution"]))
+        elif recommendation == "rejected":
+            match_stmt = match_stmt.where(CandidateJobMatch.recommendation_status == "rejected")
         match_rows = list(db.execute(match_stmt).scalars())
         match_map = {m.job_id: m for m in match_rows}
         job_ids = list(match_map.keys())
@@ -100,6 +108,7 @@ def list_jobs(
         "page_size": page.page_size,
         "pages": max(1, (total + page.page_size - 1) // page.page_size),
         "filters": {"sources": sorted(sources)},
+        "recommendation": recommendation,
     }
 
 

@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Briefcase, Eye, Mail, X } from "lucide-react";
 import { errorMessage, post } from "../lib/api";
 import { useToast } from "../context/ToastContext";
-import { cn, prettyStatus, relativeTime, scoreTone } from "../lib/format";
+import { cn, prettyStatus, qualityTone, QUALITY_LABELS, recommendationTone, RECOMMENDATION_LABELS, relativeTime, scoreTone } from "../lib/format";
 import type { JobMatch, StartupMatch } from "../lib/types";
 import { Badge, Button, ScoreRing } from "./ui";
 
@@ -60,6 +60,9 @@ export function StartupMatchCard({ match, onChanged }: { match: StartupMatch; on
           </p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
             <span className={cn("font-semibold", scoreTone(match.score).text)}>{Math.round(match.score)}% fit</span>
+            <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", qualityTone(match.quality_tier))}>
+              {QUALITY_LABELS[match.quality_tier] || match.quality_tier}
+            </span>
             <span className="text-slate-500">confidence {(match.confidence * 100).toFixed(0)}%</span>
             {match.has_active_job ? (
               <span className="flex items-center gap-1 text-emerald-400">
@@ -75,6 +78,17 @@ export function StartupMatchCard({ match, onChanged }: { match: StartupMatch; on
       </div>
 
       <p className="line-clamp-3 text-xs leading-relaxed text-slate-400">{match.explanation}</p>
+
+      {match.quality_reasons?.length > 0 && (
+        <ul className="space-y-0.5 text-[11px] text-slate-400">
+          {match.quality_reasons.slice(0, 3).map((reason) => (
+            <li key={reason}>• {reason}</li>
+          ))}
+        </ul>
+      )}
+      {match.evidence_gaps?.length > 0 && (
+        <p className="text-[10px] text-amber-300">Evidence gaps: {match.evidence_gaps.slice(0, 3).join("; ")}</p>
+      )}
 
       {match.relevant_skills?.length > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -158,6 +172,12 @@ export function JobMatchCard({ match, onChanged }: { match: JobMatch; onChanged?
           </p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
             <span className={cn("font-semibold", scoreTone(match.score).text)}>{Math.round(match.score)}% fit</span>
+            <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", recommendationTone(match.recommendation_status))}>
+              {RECOMMENDATION_LABELS[match.recommendation_status] || match.recommendation_status}
+            </span>
+            <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", qualityTone(match.quality_tier))}>
+              {QUALITY_LABELS[match.quality_tier] || match.quality_tier}
+            </span>
             {match.has_vacancy ? (
               <span className="text-emerald-400">verified vacancy</span>
             ) : (
@@ -182,6 +202,21 @@ export function JobMatchCard({ match, onChanged }: { match: JobMatch; onChanged?
           </span>
         ))}
       </div>
+
+      <div className="flex flex-wrap gap-2 text-[10px] text-slate-500">
+        <span>experience: {match.required_experience_years != null ? `${match.required_experience_years}+ yrs` : "not stated"}</span>
+        <span>graduation: {match.graduation_eligible === true ? "2027 eligible" : match.graduation_eligible === false ? "mismatch" : "not stated"}</span>
+        <span>location: {match.location_eligible ? "compatible" : "not preferred"}</span>
+        <span>role: {match.role_family}</span>
+      </div>
+
+      <ul className="space-y-0.5 text-[10px] text-slate-400">
+        {(match.recommendation_status === "rejected" ? match.rejection_reasons : match.recommendation_reasons)
+          ?.slice(0, 3)
+          .map((reason) => (
+            <li key={reason}>• {reason}</li>
+          ))}
+      </ul>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-ink-700/60 pt-3">
         {match.job?.application_url && (

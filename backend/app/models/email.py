@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import GUID, Base, JSONType, TimestampMixin, UUIDMixin
@@ -59,6 +59,25 @@ class EmailDraft(Base, UUIDMixin, TimestampMixin):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     gmail_message_id: Mapped[str] = mapped_column(String(200), default="", nullable=False, index=True)
     gmail_thread_id: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    gmail_draft_id: Mapped[str] = mapped_column(
+        String(200), default="", server_default=text("''"), nullable=False
+    )
+    # email | contact_form | professional_profile | manual
+    delivery_channel: Mapped[str] = mapped_column(
+        String(40), default="email", server_default="email", nullable=False
+    )
+    contact_status: Mapped[str] = mapped_column(
+        String(60), default="", server_default=text("''"), nullable=False
+    )
+    contact_page_url: Mapped[str] = mapped_column(
+        String(800), default="", server_default=text("''"), nullable=False
+    )
+    contact_form_url: Mapped[str] = mapped_column(
+        String(800), default="", server_default=text("''"), nullable=False
+    )
+    professional_profile_url: Mapped[str] = mapped_column(
+        String(800), default="", server_default=text("''"), nullable=False
+    )
     send_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     follow_up_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

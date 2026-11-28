@@ -237,6 +237,19 @@ function DraftView({ id }: { id: string }) {
     }
   };
 
+  const saveGmailDraft = async () => {
+    setBusy("gmail-draft");
+    try {
+      const res = await post<any>(`/emails/${id}/save-gmail-draft`);
+      toast.success(res.message || "Gmail draft saved");
+      await reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
   const remove = async () => {
     if (!window.confirm("Delete this draft permanently?")) return;
     setBusy("delete");
@@ -308,11 +321,40 @@ function DraftView({ id }: { id: string }) {
         <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-100">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
           <div>
-            No verified recipient email yet. Add a publicly listed or personally verified address on the{" "}
-            <Link to="/founders" className="underline">
-              Founder Contacts
-            </Link>{" "}
-            page, then regenerate.
+            <p>
+              No verified recipient email yet. Delivery channel: <strong>{draft.delivery_channel}</strong>. Add a
+              publicly listed or personally verified address on the{" "}
+              <Link to="/founders" className="underline">
+                Founder Contacts
+              </Link>{" "}
+              page, then regenerate.
+            </p>
+            <div className="mt-1 flex flex-wrap gap-3 text-xs">
+              {(draft.contact_form_url || draft.contact_page_url) && (
+                <a
+                  href={draft.contact_form_url || draft.contact_page_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  Open the company contact page
+                </a>
+              )}
+              {draft.professional_profile_url && (
+                <a href={draft.professional_profile_url} target="_blank" rel="noreferrer" className="underline">
+                  Open the professional profile
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {draft.gmail_draft_id && (
+        <div className="flex items-start gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/5 px-4 py-3 text-sm text-brand-100">
+          <Mail className="mt-0.5 h-4 w-4 shrink-0 text-brand-300" />
+          <div>
+            Gmail draft saved: <code className="text-xs">{draft.gmail_draft_id}</code>. Nothing has been sent.
           </div>
         </div>
       )}
@@ -356,6 +398,11 @@ function DraftView({ id }: { id: string }) {
             {canApprove && (
               <Button variant="success" icon={CheckCircle2} onClick={approve} loading={busy === "approve"}>
                 Approve
+              </Button>
+            )}
+            {draft.recipient_email && draft.status !== "sent" && (
+              <Button variant="outline" icon={Mail} onClick={saveGmailDraft} loading={busy === "gmail-draft"}>
+                Save as Gmail draft
               </Button>
             )}
             {canSend && (
