@@ -194,6 +194,16 @@ def test_skills_replace_and_preferences(client, auth):
     assert prefs.json()["profile"]["preferred_roles"] == ["Backend Developer"]
 
 
+def test_linkedin_export_parsing_marks_source():
+    from app.services.linkedin import parse_linkedin_pdf
+
+    data, mode, model = parse_linkedin_pdf("linkedin-export.txt", SAMPLE_RESUME.encode("utf-8"))
+    assert data["full_name"] == "Nelluru Jaswanth"
+    assert data["source"] == "linkedin_pdf"
+    assert mode in {"heuristic", "llm"}
+    assert {s["name"] for s in data["skills"]} >= {"Java", "Python", "React"}
+
+
 def test_profile_analysis_endpoint(client, auth):
     client.post("/api/profile/manual", json={"full_name": "Analysis Tester", "skills": ["React", "Python"]}, headers=auth)
     resp = client.get("/api/profile/analysis", headers=auth)

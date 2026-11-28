@@ -230,7 +230,7 @@ ai-career-agent/
 │   │   ├── services/           discovery, research, matching, emails, gmail…
 │   │   ├── workers/            Celery app + tasks
 │   │   └── main.py             app factory, middleware, health
-│   ├── tests/                  76 tests
+│   ├── tests/                  77 tests
 │   ├── Dockerfile
 │   └── requirements.txt
 ├── frontend/

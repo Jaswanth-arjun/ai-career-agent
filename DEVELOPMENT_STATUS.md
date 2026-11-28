@@ -14,7 +14,7 @@ discovery → matching → dashboard in a real browser.
 | Backend API (79 routes) | ✅ complete |
 | Database models (29 tables) | ✅ complete |
 | Alembic migration | ✅ applies cleanly; `alembic check` reports no drift |
-| Backend tests | ✅ 76 passed |
+| Backend tests | ✅ 77 passed |
 | Frontend build | ✅ TypeScript + Vite production build |
 | Local smoke test | ✅ registration, onboarding, GitHub, discovery, matches |
 | Docker Compose | ⚠️ authored, not executed (no Docker daemon in sandbox) |
@@ -30,15 +30,16 @@ discovery → matching → dashboard in a real browser.
 
 ```
 $ cd backend && python -m pytest -q
-76 passed
+77 passed
 ```
 
 Coverage highlights:
 
 - `test_auth.py` — registration, login, duplicate email, weak passwords, token
   revocation, cookie issuance.
-- `test_profile.py` — resume parsing (PDF/DOCX/text), manual profile, skills
-  replacement, preferences, LinkedIn URL validation, analysis endpoint.
+- `test_profile.py` — resume parsing (PDF/DOCX/text), LinkedIn export parsing
+  and source tagging, manual profile, skills replacement, preferences, LinkedIn
+  URL validation, analysis endpoint.
 - `test_github.py` — dependency parsing, ownership detection, grounded project
   intelligence, repository sync with a fake client, public-connect API flow,
   disconnect.
