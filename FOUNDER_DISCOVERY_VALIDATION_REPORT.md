@@ -1715,6 +1715,7 @@ A second, independent check ran in a **brand-new Python process** (`python -m sc
 - `github` rows are often individual project pages rather than companies; founder discovery on them usually finds no leadership page, which is reported as `NOT_FOUND`.
 - No public founder email was found in this sample. No address was guessed; `public_email` stays empty and `contact_status` falls back to `PROFILE_ONLY`, `CONTACT_FORM_AVAILABLE`, `UNVERIFIED_EMAIL` or `CONTACT_NOT_FOUND`.
 - LinkedIn profile pages themselves are not fetched (automated access is blocked); profile URLs are the `href`s present on the company's own page next to that person.
+- The pipeline stores page text exactly as fetched. Some pages HTML-encode punctuation (`Founder &#38; CEO`, `O&#x27;Donnell`); an encoded apostrophe can prevent a verbatim name match, so such a person is skipped rather than guessed.
 - The pipeline stores founder **and** leadership contacts (the design allowed roles up to rank 7). Each row is labelled `Founder` or `Leadership` so a CEO announced on a careers page is not presented as a co-founder. Co-founder rows: 19 of 21.
 - **Recall gaps observed in this run** (honest, not hidden):
   - Aikido Technologies' About page names more leaders than this pass returned; an earlier attempt extracted Bingbin Yu and James Reeves, but the reported passes returned only Sam Kanner.

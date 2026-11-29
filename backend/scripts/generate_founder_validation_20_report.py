@@ -493,6 +493,9 @@ def main() -> None:
         "`UNVERIFIED_EMAIL` or `CONTACT_NOT_FOUND`.")
     add("- LinkedIn profile pages themselves are not fetched (automated access is blocked); profile URLs "
         "are the `href`s present on the company's own page next to that person.")
+    add("- The pipeline stores page text exactly as fetched. Some pages HTML-encode punctuation "
+        "(`Founder &#38; CEO`, `O&#x27;Donnell`); an encoded apostrophe can prevent a verbatim name "
+        "match, so such a person is skipped rather than guessed.")
     add("- The pipeline stores founder **and** leadership contacts (the design allowed roles up to rank 7). "
         "Each row is labelled `Founder` or `Leadership` so a CEO announced on a careers page is not "
         "presented as a co-founder. Co-founder rows: "
