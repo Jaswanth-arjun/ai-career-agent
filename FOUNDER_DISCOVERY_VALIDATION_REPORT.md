@@ -1,1098 +1,1827 @@
-# FOUNDER DISCOVERY — MULTI-STARTUP VALIDATION REPORT
+# FOUNDER DISCOVERY — 20-STARTUP LIVE VALIDATION REPORT
 
-_Executed: 2026-11-28 16:37 – 2026-11-29 02:12 UTC. Every row, URL, HTTP status,_
-_excerpt and timestamp below comes from a live pipeline execution against the_
-_running SQLite-backed application. No founder names were supplied._
+_Run ID `75cfff22-f09c-4277-92f7-b2e4904d745a` · started `2026-11-29T03:52:17.450188+00:00` · finished `2026-11-29T03:58:21.805054+00:00` · duration 364.4 s_
 
-## 1. Scope and method
+Every startup, founder, URL, HTTP status, excerpt, database ID and timestamp below was produced by executing the production founder-discovery service against live HTTP sources. No founder names, designations, emails or profile URLs were supplied to the pipeline.
 
-- Harness: `backend/scripts/founder_discovery_validation.py`.
-- Database: `backend/data/career_agent.db` (SQLite development database; the
-  live pipeline is identical for PostgreSQL, but pgvector is still unavailable —
-  see `PHASE2_ACCEPTANCE_REPORT.md`).
-- AI mode: `llm` (Bynara provider) for extraction; local-hash embeddings for
-  matching. Founder extraction method is recorded per company and per founder.
-- The harness supplies **only startup names for case selection**. It does not
-  supply founder names, designations, emails, profile URLs or expected results.
-- All HTTP was live. Failures are recorded in `startup_companies.founder_fetch_log`
-  with the HTTP status and error text.
+## 0. Execution facts
 
-### Pipeline changes made for this validation
-
-| Change | Purpose |
+| Item | Value |
 | --- | --- |
-| `http_get_text(..., with_status=True)` + `HttpGetError` | record the real HTTP status of every page fetch |
-| `startup_companies.founder_fetch_log` (JSON) | persist every fetched/failed URL for the latest founder run |
-| `startup_companies.founder_extraction_method` | record `llm` vs `heuristic` for the run |
-| `founders.identity_verification_status` (API alias of the existing `verification_status` identity grade) | grade identity separately |
-| `founders.designation_verification_status` | grade whether the role text was adjacent to the name |
-| `founders.profile_verification_status` | grade whether a personal profile link was attributed |
-| `founders.extraction_method` | record how each row was extracted |
-| Profile-link parser fix | a `/company/` LinkedIn page or a shared team grid no longer yields a wrong personal URL |
-| Investor/advisor context guard | people in “backed by / investors / advisors” sections are not stored as founders |
-| UTC cache fix | the 24-hour founder cache no longer crashes on SQLite's naive timestamps |
-| Migration `5f9c2a1b3d70` | adds the fetch-log, extraction-method and verification-axis columns |
+| Execution run ID | `75cfff22-f09c-4277-92f7-b2e4904d745a` |
+| Start / finish (UTC) | `2026-11-29T03:52:17.450188+00:00` → `2026-11-29T03:58:21.805054+00:00` |
+| Wall-clock duration | 364.4 s |
+| Provider | `bynara` · model `gpt-6-luna` |
+| Embeddings | `local-hash (set BYNARA_EMBEDDING_MODEL for remote embeddings)` |
+| Database | `sqlite` (`backend/data/career_agent.db`) |
+| Passes per startup | 2 (initial discovery + repeatability) |
+| Startups tested | 20 |
+| Pipeline entry point | `app.services.founders.discover_founders(db, company, force=True)` |
 
-### Live discovery provenance (fresh runs)
+### Provider usage (measured, not estimated)
 
-Two narrow YC-directory passes were executed through the real discovery pipeline:
+| Counter | Value |
+| --- | ---: |
+| `chat_attempts` | 36 |
+| `chat_successes` | 36 |
+| `chat_failures` | 0 |
+| `structured_llm` | 36 |
+| `structured_fallback` | 0 |
+| `text_llm` | 0 |
+| `text_fallback` | 0 |
+| `embed_calls` | 0 |
+| `embed_fallback` | 0 |
+| `prompt_tokens` | 99262 |
+| `completion_tokens` | 8821 |
 
-| Run | Started | Duration | Sources | Companies | Result |
-| --- | --- | ---: | ---: | --- | --- |
-| `6399b3d3-6adc-440d-9b6c-83bd9a863fdb` | 2026-11-29 02:02:39 | 104 s | 2 | 50 | 50 created; 7 founders; 2 founder-extraction errors (naive-timestamp bug, fixed) |
-| `19e8c95a-42a3-440f-a51a-165ae0c20bc6` | 2026-11-29 02:05:25 | 80 s | 2 | 50 | **0 created / 50 updated**; 5 founders; 0 errors — dedup + fix confirmed |
+Founder extraction issued **36 successful structured LLM calls** and **0 heuristic fallbacks** across both passes. `chat_attempts` counts every HTTP request to the provider, including the one retry some OpenAI-compatible gateways need when they reject `response_format`.
 
-The selected YC-sourced startups carry `startup_sources` rows written by earlier
-real discovery runs (`2026-11-28 11:44 UTC`). `AIPMAndy` was discovered by the
-GitHub connector. Source rows are shown per case.
+### Discovery runs that populated these rows (provenance)
 
-## 2. Result summary
+| Run ID | Type | Status | Started (UTC) | Duration | Companies created / updated | Founder stats |
+| --- | --- | --- | --- | ---: | --- | --- |
+| `19e8c95a-42a3-440f-a51a-165ae0c20bc6` | `manual` | `completed` | `2026-11-29 02:05:25.937936` | 80 s | 0 / 50 | 5 |
+| `6399b3d3-6adc-440d-9b6c-83bd9a863fdb` | `manual` | `completed` | `2026-11-29 02:02:39.959265` | 104 s | 50 / 0 | 7 |
+| `309466e4-6ef8-472d-83ac-d7dd9e1861ea` | `manual` | `completed` | `2026-11-28 15:55:54.286852` | 46 s | 2 / 0 | 4 |
+| `44285dee-fce3-4101-a926-3a331a607935` | `manual` | `completed` | `2026-11-28 15:41:00.977013` | 126 s | 0 / 0 | 6 |
+| `a611720d-8d00-4d7d-b192-87f20de195b9` | `manual` | `completed` | `2026-11-28 13:45:08.537939` | 382 s | 14 / 96 | 0 |
+| `6a4e2524-2f62-4527-95ff-df1dec072962` | `manual` | `completed` | `2026-11-28 13:38:35.681660` | 343 s | 0 / 112 | 0 |
+| `74091a01-dcdc-475d-bfa4-139a8a326364` | `manual` | `completed` | `2026-11-28 13:04:50.225504` | 604 s | 0 / 112 | 20 |
+| `f42261cb-22f7-43dc-afe2-c3bc47871bfb` | `manual` | `failed` | `2026-11-28 12:59:36.220405` | 0 s | 4 / 108 | — |
 
-| # | Test case | Startup | Status | Founders stored | Created this validation | Removed this validation |
-| ---: | --- | --- | --- | ---: | --- | --- |
-| 1 | Clear About/Team page listing multiple co-founders | AiPrise | `VERIFIED` | 2 | — | — |
-| 2 | Founders listed on the YC profile but not the website | Quivly AI | `PARTIALLY_VERIFIED` | 1 | — | — |
-| 3 | Team page with founders, engineers, advisors and investors | AirMyne | `VERIFIED` | 2 | — | Bart Scherpbier, Gulnar Tuli, Jan Huckfeldt, Jun Seon Hong, Valerie Wilson |
-| 4 | No publicly identifiable founders | AIPMAndy | `NOT_FOUND` | 0 | — | — |
-| 5 | Website inaccessible or returns an error | Airmada | `PARTIALLY_VERIFIED` | 2 | Boris Lipchin, Dan Danay | — |
-| 6 | Existing founder record that needs re-verification | Airfordable | `VERIFIED` | 2 | — | Arlan Hamilton, Michael Siebel |
-| 7 | Public founder profile links but no public email | Adalat AI | `VERIFIED` | 2 | Utkarsh Saxena | Vishal Sikka |
+The founder-validation execution above is a dedicated harness run (`75cfff22-f09c-4277-92f7-b2e4904d745a`), not a `DiscoveryRun`. Each selected startup's provenance is the `startup_sources` row shown in its section (source type, URL, retrieval timestamp).
 
-All 7 scenarios executed against live sources. No case invented a founder when
-the page did not name one (`AIPMAndy`), and no email address was constructed.
+## 1. Startup selection (Phase 1)
 
-### Rows inserted during this validation
+Selection was fixed **before** any founder-discovery call and is outcome-independent:
 
-These rows were absent from the baseline survey and were inserted by the live
-pipeline during this validation session. The final harness pass then updated the
-same IDs (`created=0`), which is the expected duplicate-prevention behaviour.
+- Rule: active + real company website (for yc_directory/github), exclude Ailit and the previous seven cases, fixed source quotas, industry-bucketed round-robin ordered by MD5(company UUID).
+- Excluded: `Ailit` (already validated) and the seven startups from the earlier 7-case run (`AiPrise`, `Quivly AI`, `AirMyne`, `Airmada`, `Airfordable`, `Adalat AI`, `AIPMAndy`). That earlier report remains in git history at commit `fc24b1b`; this report supersedes it.
+- Quotas reflect the live database supply: only `yc_directory` and `github` rows store a real company website. `product_hunt` and `arbeitnow` rows store no website, so one row from each is included to exercise and report the honest `NOT_FOUND` path for those sources.
 
-| Startup | Founder | DB ID | Inserted at (UTC) |
-| --- | --- | --- | --- |
-| Airmada | Dan Danay | `be3c9633-4180-4d5c-aa8e-5919a17e3604` | `2026-11-28T16:43:50.626571` |
-| Airmada | Boris Lipchin | `200d29d6-17f3-44a4-9a40-5ae24b653694` | `2026-11-28T16:43:50.735930` |
-| Adalat AI | Utkarsh Saxena | `ab3f1158-d36a-475d-b283-d2a7689500ba` | `2026-11-29T01:57:31.518691` |
+| Source | Quota | Eligible pool | Selected |
+| --- | ---: | ---: | --- |
+| `yc_directory` | 15 | 88 | Airhart Aeronautics, Airweave, Munito AI, AirPair, Callbook AI, Shape (ShapeScale), Aikido Technologies, Airbyte, AICE, Outschool, Airthium, FutureAdvisor, TetraScience, Oklo, AI Insurance |
+| `github` | 3 | 15 | alvinunreal, AIDevGTM, the-penguins-club |
+| `product_hunt` | 1 | 33 | slay |
+| `arbeitnow` | 1 | 43 | Machine Learning Reply |
+
+### The 20 startups
+
+| # | Startup | `startup_companies.id` | Discovery source | Industry | Website |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | **Airhart Aeronautics** | `132b0384-e9ae-4513-9f3c-f7ec5f1003cc` | `yc_directory` | Aerospace | https://www.airhartaero.com/ |
+| 2 | **Airweave** | `b85cdc97-8a48-4a63-8a18-7471c6fe1502` | `yc_directory` | AI / Data Retrieval | https://airweave.ai |
+| 3 | **Munito AI** | `ae3e5259-414f-47a1-bef7-406c157f3a07` | `yc_directory` | Artificial Intelligence | https://munito.ai |
+| 4 | **AirPair** | `18fd1988-c120-49f3-a14a-0700d1e309a9` | `yc_directory` | B2B | http://airpair.com |
+| 5 | **Callbook AI** | `9e9f0f97-1a03-42bc-a9f4-d05716b782f5` | `yc_directory` | Collections | https://callbook.ai |
+| 6 | **Shape (ShapeScale)** | `7d53d31d-1c5d-410d-a179-4e58d618c342` | `yc_directory` | Consumer | https://shapescale.com |
+| 7 | **Aikido Technologies** | `28d1f9be-f1a8-453c-911a-e89f780d5485` | `yc_directory` | Data Centers | https://www.aikidotechnologies.com |
+| 8 | **Airbyte** | `d52a0713-9af1-49ed-a7f4-a885953fbea2` | `yc_directory` | Data Integration | https://airbyte.com/ |
+| 9 | **AICE** | `88eed6e8-6b89-4dd6-905e-299d90329771` | `yc_directory` | Defense | https://aicepower.com |
+| 10 | **Outschool** | `80ed0af0-f225-4bdb-84b4-9b15b615c1fa` | `yc_directory` | Education | http://outschool.com |
+| 11 | **Airthium** | `6225992a-808b-449d-a78a-99b7e15d2ee6` | `yc_directory` | Energy | http://www.airthium.com |
+| 12 | **FutureAdvisor** | `cdd6fdbe-e204-460d-a6c5-8309c446f84d` | `yc_directory` | Fintech | http://futureadvisor.com |
+| 13 | **TetraScience** | `7fc5936f-ffc6-4c10-92a4-e40a814e7dd8` | `yc_directory` | Healthcare | https://www.tetrascience.com |
+| 14 | **Oklo** | `9dfa80d3-00bb-431b-aa80-85c6fb29ab4d` | `yc_directory` | Industrials | http://oklo.com |
+| 15 | **AI Insurance** | `0e5b4abe-5966-44aa-a164-0240ebb91ce1` | `yc_directory` | Insurtech; insurance management software | https://www.aiinsurance.io |
+| 16 | **alvinunreal** | `2cce90e8-042d-404b-a8f6-f4a605f6ecc6` | `github` | artificial intelligence | https://submitlist.io/catalog |
+| 17 | **AIDevGTM** | `0bdc78b8-0120-4736-921b-fc0b8de01bb2` | `github` | Developer Tools and AI | https://gtmcofounder.com |
+| 18 | **the-penguins-club** | `ef311d3f-04c2-491f-b65a-3af1899f7046` | `github` | Media | https://the-penguins-club.github.io/bd-startups/ |
+| 19 | **slay** | `63cc468c-7613-4f8b-a71b-050500c54fcf` | `product_hunt` | artificial intelligence | *(none stored)* |
+| 20 | **Machine Learning Reply** | `64ad73d0-f49f-4b82-bb32-6b1a5e90fca2` | `arbeitnow` | artificial intelligence | *(none stored)* |
+
+18 of 20 have a stored company website; 2 have none.
+
+## 2–3. Per-startup execution and database verification (Phases 2–3)
 
 ---
 
-## 3.1 Case 1 — Clear About/Team page listing multiple co-founders
+### 1. Airhart Aeronautics
 
-**1. Startup and database ID**
+- **Startup ID:** `132b0384-e9ae-4513-9f3c-f7ec5f1003cc`
+- **Discovery source:** `yc_directory`
+- **Source row:** `7753e684-744a-49eb-8f17-49b80cab617b` · `yc_directory` · `https://www.ycombinator.com/companies/airhart-aeronautics` · retrieved `2026-11-28T11:44:04.173316`
+- **Source row:** `96eb6c1a-448a-4c39-b7f0-057d9edeef06` · `website` · `https://airhartaero.com/` · retrieved `2026-11-28T13:08:55.459485`
+- **Website:** `https://www.airhartaero.com/`
+- **Industry:** Aerospace
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:52:17.618726`
+- **Founders identified:** 1
+- **Pages fetched:** 8 OK / 6 failed in pass 1; 8 OK / 6 failed in pass 2
+- **Pass 1 runtime:** 10783 ms · **Pass 2 runtime:** 10714 ms
 
-- Name: **AiPrise**
-- `startup_companies.id`: `fed9c5fb-90c5-44dc-a8a6-409b46966e3c`
-- Website: `https://aiprise.com/`
-- Founder discovery status: `VERIFIED`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:09:16.564607`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `yc_directory`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `4441ecec-47de-4299-8e6c-381b813a5b70` | `yc_directory` | `https://www.ycombinator.com/companies/aiprise` | `2026-11-28T11:44:04.171988` |
-| `1847634d-4d9b-4883-8569-c1af858a6e30` | `website` | `https://www.aiprise.com/` | `2026-11-28T13:00:36.535306` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **6 unique successful / 7 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| OK | 200 | `homepage` | `https://aiprise.com` | https://www.aiprise.com/ |
-| OK | 200 | `homepage` | `https://www.aiprise.com/kyc` | https://www.aiprise.com/kyc |
-| OK | 200 | `team` | `https://www.aiprise.com/about-us` | https://www.aiprise.com/about-us |
-| FAILED | 404 | `team` | `https://aiprise.com/about` | HTTP 404 for https://aiprise.com/about |
-| FAILED | 404 | `team` | `https://aiprise.com/team` | HTTP 404 for https://aiprise.com/team |
-| FAILED | 404 | `team` | `https://aiprise.com/leadership` | HTTP 404 for https://aiprise.com/leadership |
-| FAILED | 404 | `team` | `https://aiprise.com/people` | HTTP 404 for https://aiprise.com/people |
-| FAILED | 404 | `team` | `https://aiprise.com/company` | HTTP 404 for https://aiprise.com/company |
-| OK | 200 | `team` | `https://aiprise.com/about-us` | https://www.aiprise.com/about-us |
-| FAILED | 404 | `contact` | `https://aiprise.com/contact` | HTTP 404 for https://aiprise.com/contact |
-| FAILED | 404 | `contact` | `https://aiprise.com/contact-us` | HTTP 404 for https://aiprise.com/contact-us |
-| OK | 200 | `homepage` | `https://aiprise.com/careers` | https://www.aiprise.com/careers |
-| OK | 200 | `registry` | `https://www.ycombinator.com/companies/aiprise` | https://www.ycombinator.com/companies/aiprise |
+| OK | 200 | `homepage` | `https://www.airhartaero.com` | https://airhartaero.com/ |
+| OK | 200 | `team` | `https://airhartaero.com/about` | https://airhartaero.com/about |
+| OK | 200 | `contact` | `https://airhartaero.com/contact` | https://airhartaero.com/contact |
+| OK | 200 | `team` | `https://www.airhartaero.com/about` | https://airhartaero.com/about |
+| FAILED | 404 | `team` | `https://www.airhartaero.com/team` | HTTP 404 for https://www.airhartaero.com/team |
+| FAILED | 404 | `team` | `https://www.airhartaero.com/leadership` | HTTP 404 for https://www.airhartaero.com/leadership |
+| FAILED | 404 | `team` | `https://www.airhartaero.com/people` | HTTP 404 for https://www.airhartaero.com/people |
+| FAILED | 404 | `team` | `https://www.airhartaero.com/company` | HTTP 404 for https://www.airhartaero.com/company |
+| FAILED | 404 | `team` | `https://www.airhartaero.com/about-us` | HTTP 404 for https://www.airhartaero.com/about-us |
+| OK | 200 | `contact` | `https://www.airhartaero.com/contact` | https://airhartaero.com/contact |
+| FAILED | 404 | `contact` | `https://www.airhartaero.com/contact-us` | HTTP 404 for https://www.airhartaero.com/contact-us |
+| OK | 200 | `homepage` | `https://www.airhartaero.com/careers` | https://airhartaero.com/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airhart-aeronautics` | https://www.ycombinator.com/companies/airhart-aeronautics |
 
-**4. Extracted founder names and designations**
+**Founder / leadership records (final state)**
 
-| Name | Designation | Identity | Designation | Profile | Email | Contact status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Chaitanya Sarda** | CEO and co-founder | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `PROFILE_ONLY` |
-| **Rushabh Shah** | Co-CEO and co-founder | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `PROFILE_ONLY` |
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Nikita Ermoshkin** | Founder | Co-founder & CEO/CTO | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `CONTACT_FORM_AVAILABLE` | pre-existing |
 
-**5. Exact evidence excerpts**
+**Database IDs, timestamps and evidence**
 
-- **Chaitanya Sarda** — evidence `https://www.aiprise.com/about-us`
+- **Nikita Ermoshkin** · `founders.id = 326bab75-876f-45fd-aa7f-3f5eee11ba55`
+  - Evidence URL: `https://airhartaero.com/about`
+  - Created: `2026-11-28T13:11:50.830977` · last verified: `2026-11-29T03:52:17.618726` · row updated: `2026-11-29T03:52:28.384490`
+  - Extraction method: `llm`
+  - Public profile: `https://www.linkedin.com/in/nikita-erm/`
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
-```text
-oss our API, risk engine, and dashboard, we reduce friction at every layer.
- Compliance is hard. Using AiPrise shouldn&#x27;t be.
+    ```text
+    ilding the easiest-to-fly, safest personal airplane to remove barriers to flight. Our aircraft will be safer and more intuitive to fly than any other personal aircraft on the market.
+    
+     Our Team.
+    
+    
+    
+     Nikita Ermoshkin
+    
+     Co-founder & CEO/CTO
+    
+     ')">
+    
+     Nikita Ermoshkin is an electrical and systems engineer with experience in electrical, mechanical and software design and a degree in Electrical and Computer Engineeri
+    ```
 
- 
-
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
-
- 
- Meet our founders 
-
- 
-
- Chaitanya Sarda
- 
- 
- 
-
- 
- CEO and co-founder
- Previously worked on trust and safety at Google, protecting billions of users from spam and fraud.
-
- 
-
- Rushabh Shah
- 
- 
- 
-
- 
- Co-CEO and co-founder
- Previously a staff
-```
-
-- **Rushabh Shah** — evidence `https://www.aiprise.com/about-us`
-
-```text
-Meet our founders 
-
- 
-
- Chaitanya Sarda
- 
- 
- 
-
- 
- CEO and co-founder
- Previously worked on trust and safety at Google, protecting billions of users from spam and fraud.
-
- 
-
- Rushabh Shah
- 
- 
- 
-
- 
- Co-CEO and co-founder
- Previously a staff engineer at Meta, building developer infrastructure used at global scale.
-
- 
-
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
-
- 
- Backed by
-```
-
-**6. Founder database IDs and timestamps**
-
-| DB ID | Name | Created (first insert) | Updated (this validation) | Extraction |
-| --- | --- | --- | --- | --- |
-| `75e45a22-b1ef-47cf-bf77-e6617aa21f7a` | Chaitanya Sarda | `2026-11-28T15:16:53.697037` | `2026-11-29T02:09:37.135139` | `llm` |
-| `ffae6d44-558b-4042-bcaa-979f5e8746d1` | Rushabh Shah | `2026-11-28T15:16:53.700788` | `2026-11-29T02:09:37.207838` | `llm` |
-
-**7. LinkedIn / public profile URLs**
-
-- Chaitanya Sarda: `https://www.linkedin.com/in/chaitanyasarda/` (`VERIFIED`)
-- Rushabh Shah: `https://www.linkedin.com/in/rushabh-shah7/` (`VERIFIED`)
-
-**8. Email discovery result**
-
-- Chaitanya Sarda: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `PROFILE_ONLY`
-- Rushabh Shah: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `PROFILE_ONLY`
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (2): Chaitanya Sarda, Rushabh Shah
-- After validation (2): Chaitanya Sarda, Rushabh Shah
-- Created during this validation: none
-- Removed during this validation: none
-- Duplicate-prevention second pass: created=0, updated=2, same IDs=True (2 → 2)
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "VERIFIED", "created": 0, "updated": 2, "founders": 2, "pages": ["https://www.aiprise.com/", "https://www.aiprise.com/kyc", "https://www.aiprise.com/about-us", "https://www.aiprise.com/careers", "https://www.ycombinator.com/companies/aiprise"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 0 (—), updated 1, removed 1 (Brendan Quinn).
 
 ---
 
-## 3.2 Case 2 — Founders listed on the YC profile but not the website
+### 2. Airweave
 
-**1. Startup and database ID**
+- **Startup ID:** `b85cdc97-8a48-4a63-8a18-7471c6fe1502`
+- **Discovery source:** `yc_directory`
+- **Source row:** `ac73d093-67b8-4ffb-b816-b6287ebf48ce` · `yc_directory` · `https://www.ycombinator.com/companies/airweave` · retrieved `2026-11-28T11:44:04.166123`
+- **Source row:** `d48b303a-7064-4aa2-a3c5-96a2e589c159` · `website` · `https://airweave.ai` · retrieved `2026-11-28T11:58:08.842942`
+- **Website:** `https://airweave.ai`
+- **Industry:** AI / Data Retrieval
+- **Founder discovery status:** `NOT_FOUND` · extraction method `llm` · checked at `2026-11-29T03:52:39.128794`
+- **Founders identified:** 0
+- **Pages fetched:** 5 OK / 7 failed in pass 1; 5 OK / 7 failed in pass 2
+- **Pass 1 runtime:** 8367 ms · **Pass 2 runtime:** 6117 ms
 
-- Name: **Quivly AI**
-- `startup_companies.id`: `7afb27ce-8954-4a82-baf8-cb8a2e6535d4`
-- Website: `https://www.quivly.ai/`
-- Founder discovery status: `PARTIALLY_VERIFIED`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:09:37.237557`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `yc_directory`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `0323de7d-4358-453e-bf3c-054963c46990` | `yc_directory` | `https://www.ycombinator.com/companies/quivly-ai` | `2026-11-28T11:44:04.192935` |
-| `7bb2ccf4-bd0e-4001-a7c9-4e50cb23b973` | `website` | `https://www.quivly.ai/` | `2026-11-28T15:41:06.353724` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **5 unique successful / 6 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| OK | 200 | `homepage` | `https://www.quivly.ai` | https://www.quivly.ai |
-| FAILED | 404 | `team` | `https://www.quivly.ai/about` | HTTP 404 for https://www.quivly.ai/about |
-| FAILED | 404 | `team` | `https://www.quivly.ai/team` | HTTP 404 for https://www.quivly.ai/team |
-| FAILED | 404 | `team` | `https://www.quivly.ai/leadership` | HTTP 404 for https://www.quivly.ai/leadership |
-| FAILED | 404 | `team` | `https://www.quivly.ai/people` | HTTP 404 for https://www.quivly.ai/people |
-| FAILED | 404 | `team` | `https://www.quivly.ai/company` | HTTP 404 for https://www.quivly.ai/company |
-| OK | 200 | `team` | `https://www.quivly.ai/about-us` | https://www.quivly.ai/ |
-| OK | 200 | `contact` | `https://www.quivly.ai/contact` | https://www.quivly.ai/ |
-| FAILED | 404 | `contact` | `https://www.quivly.ai/contact-us` | HTTP 404 for https://www.quivly.ai/contact-us |
-| OK | 200 | `homepage` | `https://www.quivly.ai/careers` | https://www.quivly.ai/careers |
-| OK | 200 | `registry` | `https://www.ycombinator.com/companies/quivly-ai` | https://www.ycombinator.com/companies/quivly-ai |
+| OK | 200 | `homepage` | `https://airweave.ai` | https://airweave.ai |
+| OK | 200 | `homepage` | `https://airweave.ai/blog/how-we-use-airweave-to-improve-airweave` | https://airweave.ai/blog/how-we-use-airweave-to-improve-airweave |
+| OK | 200 | `contact` | `https://airweave.ai/contact` | https://airweave.ai/contact |
+| FAILED | 404 | `team` | `https://airweave.ai/about` | HTTP 404 for https://airweave.ai/about |
+| FAILED | 404 | `team` | `https://airweave.ai/team` | HTTP 404 for https://airweave.ai/team |
+| FAILED | 404 | `team` | `https://airweave.ai/leadership` | HTTP 404 for https://airweave.ai/leadership |
+| FAILED | 404 | `team` | `https://airweave.ai/people` | HTTP 404 for https://airweave.ai/people |
+| FAILED | 404 | `team` | `https://airweave.ai/company` | HTTP 404 for https://airweave.ai/company |
+| FAILED | 404 | `team` | `https://airweave.ai/about-us` | HTTP 404 for https://airweave.ai/about-us |
+| FAILED | 404 | `contact` | `https://airweave.ai/contact-us` | HTTP 404 for https://airweave.ai/contact-us |
+| OK | 200 | `homepage` | `https://airweave.ai/careers` | https://airweave.ai/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airweave` | https://www.ycombinator.com/companies/airweave |
 
-**4. Extracted founder names and designations**
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
 
-| Name | Designation | Identity | Designation | Profile | Email | Contact status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Tanay Agrawal** | Co-founder | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_FORM_AVAILABLE` |
-
-**5. Exact evidence excerpts**
-
-- **Tanay Agrawal** — evidence `https://www.ycombinator.com/companies/quivly-ai`
-
-```text
-andrika Maheshwari Founder/CEO
-
- Co-founder/CEO at Quivly AI. Previously founded Pull, a fintech company with a payroll-linked lending product. Ex-Plaid, Docusign, Google, Bain & Co. and MIT grad
-
- 
- Tanay Agrawal Co-founder
- Co-founder at Quivly AI. Previously founding PM at Atlan, scaling 0→$2M ARR and 200 enterprise customers across 50 countries. Earlier founding engineer at Atlan, solo-built a data collect
-```
-
-**6. Founder database IDs and timestamps**
-
-| DB ID | Name | Created (first insert) | Updated (this validation) | Extraction |
-| --- | --- | --- | --- | --- |
-| `3bbb549e-9e72-481b-8ea6-32dcf33fa101` | Tanay Agrawal | `2026-11-28T15:54:43.692905` | `2026-11-29T02:09:51.638145` | `llm` |
-
-**7. LinkedIn / public profile URLs**
-
-- Tanay Agrawal: none recorded (`NOT_FOUND`) — no URL was guessed
-
-**8. Email discovery result**
-
-- Tanay Agrawal: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `CONTACT_FORM_AVAILABLE`
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (1): Tanay Agrawal
-- After validation (1): Tanay Agrawal
-- Created during this validation: none
-- Removed during this validation: none
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "PARTIALLY_VERIFIED", "created": 0, "updated": 1, "founders": 1, "pages": ["https://www.quivly.ai", "https://www.quivly.ai/", "https://www.quivly.ai/careers", "https://www.ycombinator.com/companies/quivly-ai"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 0 (—), updated 0, removed 0 (—).
 
 ---
 
-## 3.3 Case 3 — Team page with founders, engineers, advisors and investors
+### 3. Munito AI
 
-**1. Startup and database ID**
+- **Startup ID:** `ae3e5259-414f-47a1-bef7-406c157f3a07`
+- **Discovery source:** `yc_directory`
+- **Source row:** `cab67dc7-90c8-4d0e-91c6-eb44976d8772` · `yc_directory` · `https://www.ycombinator.com/companies/munito-ai` · retrieved `2026-11-28T11:44:04.195792`
+- **Source row:** `bee561be-32d5-48c3-b64d-5b9a81b1cff2` · `website` · `https://munito.ai` · retrieved `2026-11-28T14:03:54.722347`
+- **Website:** `https://munito.ai`
+- **Industry:** Artificial Intelligence
+- **Founder discovery status:** `PARTIALLY_VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:52:53.633159`
+- **Founders identified:** 1
+- **Pages fetched:** 3 OK / 8 failed in pass 1; 3 OK / 8 failed in pass 2
+- **Pass 1 runtime:** 11865 ms · **Pass 2 runtime:** 12503 ms
 
-- Name: **AirMyne**
-- `startup_companies.id`: `b80b838e-96dc-42bd-b77e-d0761f7c5fdf`
-- Website: `http://www.airmyne.com`
-- Founder discovery status: `VERIFIED`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:09:51.663187`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `yc_directory`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `e816b42a-13e8-4e2e-ae97-7bf34de6bf9b` | `yc_directory` | `https://www.ycombinator.com/companies/airmyne` | `2026-11-28T11:44:04.174617` |
-| `3e32b103-80e8-49be-beca-a73b04a326b3` | `website` | `https://airmyne.com/` | `2026-11-28T13:09:06.774778` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **6 unique successful / 7 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| OK | 200 | `homepage` | `http://www.airmyne.com` | https://airmyne.com/ |
-| OK | 200 | `team` | `https://airmyne.com/about/` | https://airmyne.com/about/ |
-| OK | 200 | `contact` | `https://airmyne.com/#contact` | https://airmyne.com/#contact |
-| OK | 200 | `team` | `http://www.airmyne.com/about` | https://airmyne.com/about/ |
-| FAILED | 404 | `team` | `http://www.airmyne.com/team` | HTTP 404 for http://www.airmyne.com/team |
-| FAILED | 404 | `team` | `http://www.airmyne.com/leadership` | HTTP 404 for http://www.airmyne.com/leadership |
-| FAILED | 404 | `team` | `http://www.airmyne.com/people` | HTTP 404 for http://www.airmyne.com/people |
-| FAILED | 404 | `team` | `http://www.airmyne.com/company` | HTTP 404 for http://www.airmyne.com/company |
-| FAILED | 404 | `team` | `http://www.airmyne.com/about-us` | HTTP 404 for http://www.airmyne.com/about-us |
-| OK | 200 | `contact` | `http://www.airmyne.com/contact` | https://airmyne.com/contact/ |
-| FAILED | 404 | `contact` | `http://www.airmyne.com/contact-us` | HTTP 404 for http://www.airmyne.com/contact-us |
-| FAILED | 404 | `homepage` | `http://www.airmyne.com/careers` | HTTP 404 for http://www.airmyne.com/careers |
-| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airmyne` | https://www.ycombinator.com/companies/airmyne |
+| OK | 200 | `homepage` | `https://munito.ai` | https://munito.ai |
+| OK | 200 | `contact` | `https://munito.ai/contact` | https://munito.ai/contact |
+| FAILED | 404 | `team` | `https://munito.ai/about` | HTTP 404 for https://munito.ai/about |
+| FAILED | 404 | `team` | `https://munito.ai/team` | HTTP 404 for https://munito.ai/team |
+| FAILED | 404 | `team` | `https://munito.ai/leadership` | HTTP 404 for https://munito.ai/leadership |
+| FAILED | 404 | `team` | `https://munito.ai/people` | HTTP 404 for https://munito.ai/people |
+| FAILED | 404 | `team` | `https://munito.ai/company` | HTTP 404 for https://munito.ai/company |
+| FAILED | 404 | `team` | `https://munito.ai/about-us` | HTTP 404 for https://munito.ai/about-us |
+| FAILED | 404 | `contact` | `https://munito.ai/contact-us` | HTTP 404 for https://munito.ai/contact-us |
+| FAILED | 404 | `homepage` | `https://munito.ai/careers` | HTTP 404 for https://munito.ai/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/munito-ai` | https://www.ycombinator.com/companies/munito-ai |
 
-**4. Extracted founder names and designations**
+**Founder / leadership records (final state)**
 
-| Name | Designation | Identity | Designation | Profile | Email | Contact status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Sudip Mukhopadhyay** | Chief Executive Officer & Co-founder | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `UNVERIFIED_EMAIL` |
-| **Mark Cyffka** | Chief Operational Officer & Co-founder | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `UNVERIFIED_EMAIL` |
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Alexey Eryshev** | Founder | Founder/CEO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` | pre-existing |
 
-**5. Exact evidence excerpts**
+**Database IDs, timestamps and evidence**
 
-- **Sudip Mukhopadhyay** — evidence `https://airmyne.com/about/`
+- **Alexey Eryshev** · `founders.id = 4b70cfcd-2812-46e1-930a-1edd5c151268`
+  - Evidence URL: `https://www.ycombinator.com/companies/munito-ai`
+  - Created: `2026-11-29T02:06:08.181624` · last verified: `2026-11-29T03:52:53.633159` · row updated: `2026-11-29T03:53:05.496033`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `support@munito.ai`
+  - Evidence excerpt:
 
-```text
-contact@airmyne.com Linkedin 
- 
- © 2026.All rights reserved
- Privacy policy 
- Terms and conditions 
+    ```text
+    the former inference lead at Mistral AI, Munito AI is built on one belief: open and independent intelligence, both models and inference, is key to economic growth and prosperity.
+    
+     Active Founders
+    
+     Alexey Eryshev Founder/CEO
+     Founder at Munito AI, open model AI cloud for Europe.
+    I led inference at Mistral AI, where my team built the API and inference products, and I built Le Chat&#x27;s Deep Research. Before
+    ```
 
- Let’s talk
- close 
- Contact us.
- contact@airmyne.com Linkedin 
-
- 
- 
- 
- 
-
- Team Advisors 
- Team
- Sudip Mukhopadhyay
- Chief Executive Officer & Co-founder
- in 
-
- Mark Cyffka
- Chief Operational Officer & Co-founder
- in 
-
- Jan Huckfeldt
- Chief Commercial Officer
- in 
-
- Valerie Wilson
- Head of Deployment
- in 
-
- Bart S
-```
-
-- **Mark Cyffka** — evidence `https://airmyne.com/about/`
-
-```text
-rivacy policy 
- Terms and conditions 
-
- Let’s talk
- close 
- Contact us.
- contact@airmyne.com Linkedin 
-
- 
- 
- 
- 
-
- Team Advisors 
- Team
- Sudip Mukhopadhyay
- Chief Executive Officer & Co-founder
- in 
-
- Mark Cyffka
- Chief Operational Officer & Co-founder
- in 
-
- Jan Huckfeldt
- Chief Commercial Officer
- in 
-
- Valerie Wilson
- Head of Deployment
- in 
-
- Bart Scherpbier
- Sr. Director, Mechanical Engineering
- in 
-
- Cy
-```
-
-**6. Founder database IDs and timestamps**
-
-| DB ID | Name | Created (first insert) | Updated (this validation) | Extraction |
-| --- | --- | --- | --- | --- |
-| `227a4a5c-63d1-4b95-8560-b13868055b9e` | Sudip Mukhopadhyay | `2026-11-28T13:11:40.561649` | `2026-11-29T02:10:45.560275` | `llm` |
-| `a4ec7cbc-309b-4043-9dbe-84f07d9f823f` | Mark Cyffka | `2026-11-28T13:11:40.562838` | `2026-11-29T02:10:45.583499` | `llm` |
-
-**7. LinkedIn / public profile URLs**
-
-- Sudip Mukhopadhyay: `https://www.linkedin.com/in/sudip/ ` (`VERIFIED`)
-- Mark Cyffka: `https://www.linkedin.com/in/markcyffka/` (`VERIFIED`)
-
-**8. Email discovery result**
-
-- Sudip Mukhopadhyay: status `unavailable` · verified public email `none` · unverified/general `contact@airmyne.com` · contact channel `UNVERIFIED_EMAIL`
-- Mark Cyffka: status `unavailable` · verified public email `none` · unverified/general `contact@airmyne.com` · contact channel `UNVERIFIED_EMAIL`
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (7): Bart Scherpbier, Gulnar Tuli, Jan Huckfeldt, Jun Seon Hong, Mark Cyffka, Sudip Mukhopadhyay, Valerie Wilson
-- After validation (2): Mark Cyffka, Sudip Mukhopadhyay
-- Created during this validation: none
-- Removed during this validation: Bart Scherpbier, Gulnar Tuli, Jan Huckfeldt, Jun Seon Hong, Valerie Wilson
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "VERIFIED", "created": 0, "updated": 2, "founders": 2, "pages": ["https://airmyne.com/", "https://airmyne.com/about/", "https://airmyne.com/#contact", "https://airmyne.com/contact/", "https://www.ycombinator.com/companies/airmyne"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 0 (—), updated 1, removed 0 (—).
 
 ---
 
-## 3.4 Case 4 — No publicly identifiable founders
+### 4. AirPair
 
-**1. Startup and database ID**
+- **Startup ID:** `18fd1988-c120-49f3-a14a-0700d1e309a9`
+- **Discovery source:** `yc_directory`
+- **Source row:** `386005b0-6383-439f-8aa4-bef7d7af29c4` · `yc_directory` · `https://www.ycombinator.com/companies/airpair` · retrieved `2026-11-28T11:44:04.184673`
+- **Website:** `http://airpair.com`
+- **Industry:** B2B
+- **Founder discovery status:** `PARTIALLY_VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:53:18.016866`
+- **Founders identified:** 3
+- **Pages fetched:** 1 OK / 11 failed in pass 1; 1 OK / 11 failed in pass 2
+- **Pass 1 runtime:** 14051 ms · **Pass 2 runtime:** 10552 ms
 
-- Name: **AIPMAndy**
-- `startup_companies.id`: `5e0ee486-96e3-496a-afd7-aa9f41ca9fb2`
-- Website: `https://aipmandy.github.io/FreeFound/`
-- Founder discovery status: `NOT_FOUND`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:10:45.609288`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `github`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `b9d44a17-dd62-4916-9caf-70c085b1e0a5` | `github` | `https://github.com/AIPMAndy/FreeFound` | `2026-11-28T11:43:59.392354` |
-| `f849cf4c-7321-4c8c-9dcd-b0c1be7ce0c3` | `website` | `https://aipmandy.github.io/FreeFound/` | `2026-11-28T15:12:02.176288` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **1 unique successful / 9 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| OK | 200 | `homepage` | `https://aipmandy.github.io/FreeFound` | https://aipmandy.github.io/FreeFound/ |
-| FAILED | 404 | `team` | `https://aipmandy.github.io/FreeFound/about` | HTTP 404 for https://aipmandy.github.io/FreeFound/about |
-| FAILED | 404 | `team` | `https://aipmandy.github.io/FreeFound/team` | HTTP 404 for https://aipmandy.github.io/FreeFound/team |
-| FAILED | 404 | `team` | `https://aipmandy.github.io/FreeFound/leadership` | HTTP 404 for https://aipmandy.github.io/FreeFound/leadership |
-| FAILED | 404 | `team` | `https://aipmandy.github.io/FreeFound/people` | HTTP 404 for https://aipmandy.github.io/FreeFound/people |
-| FAILED | 404 | `team` | `https://aipmandy.github.io/FreeFound/company` | HTTP 404 for https://aipmandy.github.io/FreeFound/company |
-| FAILED | 404 | `team` | `https://aipmandy.github.io/FreeFound/about-us` | HTTP 404 for https://aipmandy.github.io/FreeFound/about-us |
-| FAILED | 404 | `contact` | `https://aipmandy.github.io/FreeFound/contact` | HTTP 404 for https://aipmandy.github.io/FreeFound/contact |
-| FAILED | 404 | `contact` | `https://aipmandy.github.io/FreeFound/contact-us` | HTTP 404 for https://aipmandy.github.io/FreeFound/contact-us |
-| FAILED | 404 | `homepage` | `https://aipmandy.github.io/FreeFound/careers` | HTTP 404 for https://aipmandy.github.io/FreeFound/careers |
+| FAILED | 503 | `homepage` | `http://airpair.com` | HTTP 503 for http://airpair.com |
+| FAILED | 503 | `team` | `http://airpair.com/about` | HTTP 503 for http://airpair.com/about |
+| FAILED | 503 | `team` | `http://airpair.com/team` | HTTP 503 for http://airpair.com/team |
+| FAILED | 503 | `team` | `http://airpair.com/leadership` | HTTP 503 for http://airpair.com/leadership |
+| FAILED | 503 | `team` | `http://airpair.com/people` | HTTP 503 for http://airpair.com/people |
+| FAILED | 503 | `team` | `http://airpair.com/company` | HTTP 503 for http://airpair.com/company |
+| FAILED | 503 | `team` | `http://airpair.com/about-us` | HTTP 503 for http://airpair.com/about-us |
+| FAILED | 503 | `contact` | `http://airpair.com/contact` | HTTP 503 for http://airpair.com/contact |
+| FAILED | 503 | `contact` | `http://airpair.com/contact-us` | HTTP 503 for http://airpair.com/contact-us |
+| FAILED | 503 | `homepage` | `http://airpair.com/careers` | HTTP 503 for http://airpair.com/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airpair` | https://www.ycombinator.com/companies/airpair |
 
-**4. Extracted founder names and designations**
+**Founder / leadership records (final state)**
 
-_No founder rows were created. The pipeline returned `NOT_FOUND` rather than
-a placeholder person._
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Maksim Ioffe** | Founder | Founder/COO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | pre-existing |
+| **Jonathon Kresner** | Founder | Founder | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | pre-existing |
+| **Igor Lebovic** | Founder | Founder/CMO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | pre-existing |
 
-**5. Exact evidence excerpts**
+**Database IDs, timestamps and evidence**
 
-No excerpt exists because no person was extracted. The fetched homepage was
-the GitHub Pages project page; no About/Team/Leadership/Contact page existed.
+- **Maksim Ioffe** · `founders.id = fb07c365-c814-41b6-93df-a0f65476b6be`
+  - Evidence URL: `https://www.ycombinator.com/companies/airpair`
+  - Created: `2026-11-29T02:03:56.444683` · last verified: `2026-11-29T03:53:18.016866` · row updated: `2026-11-29T03:53:32.042875`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
-**6. Founder database IDs and timestamps**
+    ```text
+    ter, and at lower costs.
+    
+    To find an expert, visit => www.airpair.com/find-an-expert
+    
+    
+     AirPair
+    
+     Batch: Winter 2014
+     Team Size: 2
+     Status:
+    Inactive
+     Location: San Francisco
+    
+    
+    
+     Founders
+    
+     Maksim Ioffe Founder/COO
+    
+    
+     Maksim Ioffe Founder/COO
+    
+    
+     Jonathon Kresner Founder
+    
+    
+     Jonathon Kresner Founder
+    
+    
+     Igor Lebovic Founder/CMO
+    
+    
+     Igor Lebovic Founder/CMO
+    
+     Footer
+     Y Combinator Make something peop
+    ```
 
-—
+- **Jonathon Kresner** · `founders.id = d37d7b9b-c13c-476b-9a09-68588f7923b8`
+  - Evidence URL: `https://www.ycombinator.com/companies/airpair`
+  - Created: `2026-11-29T02:03:56.472415` · last verified: `2026-11-29T03:53:18.016866` · row updated: `2026-11-29T03:53:32.054374`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
-**7. LinkedIn / public profile URLs**
+    ```text
+    .airpair.com/find-an-expert
+    
+    
+     AirPair
+    
+     Batch: Winter 2014
+     Team Size: 2
+     Status:
+    Inactive
+     Location: San Francisco
+    
+    
+    
+     Founders
+    
+     Maksim Ioffe Founder/COO
+    
+    
+     Maksim Ioffe Founder/COO
+    
+    
+     Jonathon Kresner Founder
+    
+    
+     Jonathon Kresner Founder
+    
+    
+     Igor Lebovic Founder/CMO
+    
+    
+     Igor Lebovic Founder/CMO
+    
+     Footer
+     Y Combinator Make something people want.
+    
+     Programs
+     YC Program
+     Startup School
+     Work at a S
+    ```
 
-- none
+- **Igor Lebovic** · `founders.id = 265bff25-d9fa-4926-87e0-09fc69d9015c`
+  - Evidence URL: `https://www.ycombinator.com/companies/airpair`
+  - Created: `2026-11-29T02:03:56.492109` · last verified: `2026-11-29T03:53:18.016866` · row updated: `2026-11-29T03:53:32.066423`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
-**8. Email discovery result**
+    ```text
+    014
+     Team Size: 2
+     Status:
+    Inactive
+     Location: San Francisco
+    
+    
+    
+     Founders
+    
+     Maksim Ioffe Founder/COO
+    
+    
+     Maksim Ioffe Founder/COO
+    
+    
+     Jonathon Kresner Founder
+    
+    
+     Jonathon Kresner Founder
+    
+    
+     Igor Lebovic Founder/CMO
+    
+    
+     Igor Lebovic Founder/CMO
+    
+     Footer
+     Y Combinator Make something people want.
+    
+     Programs
+     YC Program
+     Startup School
+     Work at a Startup
+     Co-Founder Matching
+    
+     Resources
+     Startup Di
+    ```
 
-- none
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (0): none
-- After validation (0): none
-- Created during this validation: none
-- Removed during this validation: none
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "NOT_FOUND", "created": 0, "updated": 0, "founders": 0, "pages": ["https://aipmandy.github.io/FreeFound/"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 0 (—), updated 3, removed 0 (—).
 
 ---
 
-## 3.5 Case 5 — Website inaccessible or returns an error
+### 5. Callbook AI
 
-**1. Startup and database ID**
+- **Startup ID:** `9e9f0f97-1a03-42bc-a9f4-d05716b782f5`
+- **Discovery source:** `yc_directory`
+- **Source row:** `082047ab-14e4-4c23-9e0f-d8ca1c19f540` · `yc_directory` · `https://www.ycombinator.com/companies/callbook-ai` · retrieved `2026-11-28T11:44:04.205250`
+- **Source row:** `9f1b0b1d-0f1a-4e55-9e95-676e0026ff02` · `website` · `https://www.callbook.ai/` · retrieved `2026-11-28T14:04:44.720024`
+- **Website:** `https://callbook.ai`
+- **Industry:** Collections
+- **Founder discovery status:** `PARTIALLY_VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:53:42.632133`
+- **Founders identified:** 2
+- **Pages fetched:** 4 OK / 9 failed in pass 1; 4 OK / 9 failed in pass 2
+- **Pass 1 runtime:** 17544 ms · **Pass 2 runtime:** 14495 ms
 
-- Name: **Airmada**
-- `startup_companies.id`: `a0db040c-6812-423e-938d-adf67e38b5f4`
-- Website: `http://www.airmada.com`
-- Founder discovery status: `PARTIALLY_VERIFIED`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:11:12.356956`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `yc_directory`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `f15b4d12-d46a-4a97-8aa6-84b664cff227` | `yc_directory` | `https://www.ycombinator.com/companies/airmada` | `2026-11-28T11:44:04.183312` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **1 unique successful / 10 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| FAILED | 403 | `homepage` | `http://www.airmada.com` | HTTP 403 for http://www.airmada.com |
-| FAILED | 404 | `team` | `http://www.airmada.com/about` | HTTP 404 for http://www.airmada.com/about |
-| FAILED | 404 | `team` | `http://www.airmada.com/team` | HTTP 404 for http://www.airmada.com/team |
-| FAILED | 404 | `team` | `http://www.airmada.com/leadership` | HTTP 404 for http://www.airmada.com/leadership |
-| FAILED | 404 | `team` | `http://www.airmada.com/people` | HTTP 404 for http://www.airmada.com/people |
-| FAILED | 404 | `team` | `http://www.airmada.com/company` | HTTP 404 for http://www.airmada.com/company |
-| FAILED | 404 | `team` | `http://www.airmada.com/about-us` | HTTP 404 for http://www.airmada.com/about-us |
-| FAILED | 404 | `contact` | `http://www.airmada.com/contact` | HTTP 404 for http://www.airmada.com/contact |
-| FAILED | 404 | `contact` | `http://www.airmada.com/contact-us` | HTTP 404 for http://www.airmada.com/contact-us |
-| FAILED | 404 | `homepage` | `http://www.airmada.com/careers` | HTTP 404 for http://www.airmada.com/careers |
-| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airmada` | https://www.ycombinator.com/companies/airmada |
+| OK | 200 | `homepage` | `https://callbook.ai` | https://www.callbook.ai/ |
+| OK | 200 | `homepage` | `https://www.callbook.ai/#customers` | https://www.callbook.ai/#customers |
+| FAILED | 404 | `team` | `https://callbook.ai/about` | HTTP 404 for https://callbook.ai/about |
+| FAILED | 404 | `team` | `https://callbook.ai/team` | HTTP 404 for https://callbook.ai/team |
+| FAILED | 404 | `team` | `https://callbook.ai/leadership` | HTTP 404 for https://callbook.ai/leadership |
+| FAILED | 404 | `team` | `https://callbook.ai/people` | HTTP 404 for https://callbook.ai/people |
+| FAILED | 404 | `team` | `https://callbook.ai/company` | HTTP 404 for https://callbook.ai/company |
+| FAILED | 404 | `team` | `https://callbook.ai/about-us` | HTTP 404 for https://callbook.ai/about-us |
+| FAILED | 404 | `contact` | `https://callbook.ai/contact` | HTTP 404 for https://callbook.ai/contact |
+| FAILED | 404 | `contact` | `https://callbook.ai/contact-us` | HTTP 404 for https://callbook.ai/contact-us |
+| FAILED | 404 | `homepage` | `https://callbook.ai/careers` | HTTP 404 for https://callbook.ai/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/callbook-ai` | https://www.ycombinator.com/companies/callbook-ai |
 
-**4. Extracted founder names and designations**
+**Founder / leadership records (final state)**
 
-| Name | Designation | Identity | Designation | Profile | Email | Contact status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Dan Danay** | Founder/CEO | `PARTIALLY_VERIFIED` | `PARTIALLY_VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` |
-| **Boris Lipchin** | Founder/CTO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` |
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Diego Avellaneda** | Founder | Founder/CEO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | pre-existing |
+| **Daniel Martinez** | Founder | Founder & Product; CTO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | pre-existing |
 
-**5. Exact evidence excerpts**
+**Database IDs, timestamps and evidence**
 
-- **Dan Danay** — evidence `https://www.ycombinator.com/companies/airmada`
+- **Diego Avellaneda** · `founders.id = 38ccb6d4-5dbf-4072-a4e8-1759a11559ba`
+  - Evidence URL: `https://www.ycombinator.com/companies/callbook-ai`
+  - Created: `2026-11-28T15:11:00.937282` · last verified: `2026-11-29T03:53:42.632133` · row updated: `2026-11-29T03:54:00.155145`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
-```text
-Combinator Logo Summer 2015 
+    ```text
+    ions agency for late stage portfolios
+     Callbook AI is a collections agency operated by AI. We collect late stage portfolios by finding, contacting and negotiating with borrowers.
+    
+     Active Founders
+    
+     Diego Avellaneda Founder/CEO
+     CEO at Callbook AI. Applied ML researcher with two peer-reviewed publications on deep learning and embedded systems (TinyML on-device deep learning for indoor tracking; low-cost embedded
+    ```
 
- 
-Inactive
+- **Daniel Martinez** · `founders.id = 18e001ae-c8a3-42de-b407-76e8a9c3a0a1`
+  - Evidence URL: `https://www.ycombinator.com/companies/callbook-ai`
+  - Created: `2026-11-28T15:11:00.940112` · last verified: `2026-11-29T03:53:42.632133` · row updated: `2026-11-29T03:54:00.167489`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
- Drones
- Logistics
- Boston
- 
+    ```text
+    T applying TinyML to real-time truck telemetry 6+ years in embedded ML. Former Senior Software Engineer at CI&T, where he built Audi&#x27;s e-commerce car-purchasing platform. Second-time founder
+    
+    
+     Daniel Martinez Founder & Product
+     CTO at Callbook AI. CPO at Treble (YC S19). Leading B2B products for 5+ years.
+    
+    
+     Daniel Martinez Founder & Product
+    
+     CTO at Callbook AI. CPO at Treble (YC S19). Leading B2B produ
+    ```
 
- Company 
- Jobs 0 
- http://www.airmada.com
- 
-
- 
- Autonomous ground stations for drones
- Airmada Inc. was founded out of MIT by Dan Danay. The mission of the company is to revolutionize commercial drone services by enabling efficient and reliable drone use for commercial and industrial purposes.
-Airmada designs and builds automated gro
-```
-
-- **Boris Lipchin** — evidence `https://www.ycombinator.com/companies/airmada`
-
-```text
-. Founded keyTango (MPC-powered crypto clearing house) and Airmada (YC W16, automated drone stations). MIT Sloan MBA. Captain in Israeli Navy, commanded missile ship and naval electronics school.
-
- 
- Boris Lipchin Founder/CTO
-
- 
- Boris Lipchin Founder/CTO
-
- 
- Airmada 
-
- Batch: Summer 2015 
- Team Size: 2 
- Status: 
-Inactive 
- Location: Boston 
- 
- 
-
- Footer
- Y Combinator Make something people want.
-
- Programs
- Y
-```
-
-**6. Founder database IDs and timestamps**
-
-| DB ID | Name | Created (first insert) | Updated (this validation) | Extraction |
-| --- | --- | --- | --- | --- |
-| `be3c9633-4180-4d5c-aa8e-5919a17e3604` | Dan Danay | `2026-11-28T16:43:50.626571` | `2026-11-29T02:11:27.741027` | `llm` |
-| `200d29d6-17f3-44a4-9a40-5ae24b653694` | Boris Lipchin | `2026-11-28T16:43:50.735930` | `2026-11-29T02:11:27.780580` | `llm` |
-
-**7. LinkedIn / public profile URLs**
-
-- Dan Danay: none recorded (`NOT_FOUND`) — no URL was guessed
-- Boris Lipchin: none recorded (`NOT_FOUND`) — no URL was guessed
-
-**8. Email discovery result**
-
-- Dan Danay: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `CONTACT_NOT_FOUND`
-- Boris Lipchin: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `CONTACT_NOT_FOUND`
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (0): none
-- After validation (2): Boris Lipchin, Dan Danay
-- Created during this validation: Boris Lipchin, Dan Danay
-- Removed during this validation: none
-- Duplicate-prevention second pass: created=0, updated=2, same IDs=True (2 → 2)
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "PARTIALLY_VERIFIED", "created": 0, "updated": 2, "founders": 2, "pages": ["https://www.ycombinator.com/companies/airmada"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 0 (—), updated 2, removed 0 (—).
 
 ---
 
-## 3.6 Case 6 — Existing founder record that needs re-verification
+### 6. Shape (ShapeScale)
 
-**1. Startup and database ID**
+- **Startup ID:** `7d53d31d-1c5d-410d-a179-4e58d618c342`
+- **Discovery source:** `yc_directory`
+- **Source row:** `3df27e79-e0cb-4292-bbf3-ae3b4eba1699` · `yc_directory` · `https://www.ycombinator.com/companies/shape-shapescale` · retrieved `2026-11-29T02:02:42.414169`
+- **Website:** `https://shapescale.com`
+- **Industry:** Consumer
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:54:14.683085`
+- **Founders identified:** 2
+- **Pages fetched:** 6 OK / 7 failed in pass 1; 6 OK / 7 failed in pass 2
+- **Pass 1 runtime:** 20154 ms · **Pass 2 runtime:** 19367 ms
 
-- Name: **Airfordable**
-- `startup_companies.id`: `9c1a7b48-6ab8-4b3c-afca-4723faba8b32`
-- Website: `http://www.airfordable.com`
-- Founder discovery status: `VERIFIED`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:11:27.801213`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `yc_directory`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `015d2cae-4e78-4c05-b036-72db65c24ebf` | `yc_directory` | `https://www.ycombinator.com/companies/airfordable` | `2026-11-28T11:44:04.180476` |
-| `0d68256d-28ae-460b-a80b-348516371ba9` | `website` | `https://www.airfordable.com/` | `2026-11-28T15:11:33.070998` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **4 unique successful / 8 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| OK | 200 | `homepage` | `http://www.airfordable.com` | https://www.airfordable.com/ |
-| OK | 200 | `homepage` | `https://www.airfordable.com/our-story` | https://www.airfordable.com/our-story/ |
-| FAILED | 404 | `team` | `http://www.airfordable.com/about` | HTTP 404 for http://www.airfordable.com/about |
-| FAILED | 404 | `team` | `http://www.airfordable.com/team` | HTTP 404 for http://www.airfordable.com/team |
-| FAILED | 404 | `team` | `http://www.airfordable.com/leadership` | HTTP 404 for http://www.airfordable.com/leadership |
-| FAILED | 404 | `team` | `http://www.airfordable.com/people` | HTTP 404 for http://www.airfordable.com/people |
-| FAILED | 404 | `team` | `http://www.airfordable.com/company` | HTTP 404 for http://www.airfordable.com/company |
-| FAILED | 404 | `team` | `http://www.airfordable.com/about-us` | HTTP 404 for http://www.airfordable.com/about-us |
-| FAILED | 404 | `contact` | `http://www.airfordable.com/contact` | HTTP 404 for http://www.airfordable.com/contact |
-| FAILED | 404 | `contact` | `http://www.airfordable.com/contact-us` | HTTP 404 for http://www.airfordable.com/contact-us |
-| OK | 200 | `homepage` | `http://www.airfordable.com/careers` | https://www.airfordable.com/careers/ |
-| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airfordable` | https://www.ycombinator.com/companies/airfordable |
+| OK | 200 | `homepage` | `https://shapescale.com` | https://shapescale.com |
+| OK | 200 | `team` | `https://shapescale.com/company.html` | https://shapescale.com/company.html |
+| OK | 200 | `homepage` | `https://shapescale.com/tech.html` | https://shapescale.com/tech.html |
+| OK | 200 | `team` | `https://shapescale.com/about` | https://shapescale.com/company.html |
+| FAILED | 404 | `team` | `https://shapescale.com/team` | HTTP 404 for https://shapescale.com/team |
+| FAILED | 404 | `team` | `https://shapescale.com/leadership` | HTTP 404 for https://shapescale.com/leadership |
+| FAILED | 404 | `team` | `https://shapescale.com/people` | HTTP 404 for https://shapescale.com/people |
+| FAILED | 404 | `team` | `https://shapescale.com/company` | HTTP 404 for https://shapescale.com/company |
+| FAILED | 404 | `team` | `https://shapescale.com/about-us` | HTTP 404 for https://shapescale.com/about-us |
+| FAILED | 404 | `contact` | `https://shapescale.com/contact` | HTTP 404 for https://shapescale.com/contact |
+| FAILED | 404 | `contact` | `https://shapescale.com/contact-us` | HTTP 404 for https://shapescale.com/contact-us |
+| OK | 200 | `homepage` | `https://shapescale.com/careers` | https://shapescale.com/careers/ |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/shape-shapescale` | https://www.ycombinator.com/companies/shape-shapescale |
 
-**4. Extracted founder names and designations**
+**Founder / leadership records (final state)**
 
-| Name | Designation | Identity | Designation | Profile | Email | Contact status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Emmanuel Buah** | Co-Founder; Product / Tech | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` |
-| **Ama Marfo** | Co-Founder; Operations / Finance | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` |
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Alexandre Wayenberg** | Founder | Founder & CEO | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_FORM_AVAILABLE` | new |
+| **Martin Kessler** | Founder | Founder & COO | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_FORM_AVAILABLE` | new |
 
-**5. Exact evidence excerpts**
+**Database IDs, timestamps and evidence**
 
-- **Emmanuel Buah** — evidence `https://www.airfordable.com/our-story/`
+- **Alexandre Wayenberg** · `founders.id = 59255944-45f5-4ea9-a7e7-394843a2c63e`
+  - Evidence URL: `https://shapescale.com/company.html`
+  - Created: `2026-11-29T03:54:34.815725` · last verified: `2026-11-29T03:54:14.683085` · row updated: `2026-11-29T03:54:34.816523`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
-```text
-upport system: Y Combinator and others
- We are grateful for well-established advisors and investors like Y Combinator and others. They support us so we can support you.
+    ```text
+    alth. With a commitment to design, engineering, and data science, we are dedicated to pushing boundaries and delivering products that inspire and improve lives.
+    
+    
+    
+    
+    
+    
+    
+     Our Team
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+     Alexandre Wayenberg
+    
+     Founder &#38; CEO
+    
+    
+    
+    
+    
+     Martin Kessler
+    
+     Founder &#38; COO
+    
+    
+    
+    
+    
+     Lilla Laczo
+    
+     Marketing
+    
+    
+    
+    
+    
+     Philippe Rétornaz
+    
+     Head of software
+    
+    
+    
+    
+    
+     Feliks Yaretskiy
+    
+     Senior backend engineer
+    ```
 
- 
+- **Martin Kessler** · `founders.id = ba702151-b37f-4ef0-8b9f-c18fffc5a2a0`
+  - Evidence URL: `https://shapescale.com/company.html`
+  - Created: `2026-11-29T03:54:34.827950` · last verified: `2026-11-29T03:54:14.683085` · row updated: `2026-11-29T03:54:34.828341`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
 
- 
- Leadership
- 
- 
- 
- 
- 
- 
- Emmanuel Buah
- Product / Tech
+    ```text
+    nd data science, we are dedicated to pushing boundaries and delivering products that inspire and improve lives.
+    
+    
+    
+    
+    
+    
+    
+     Our Team
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+     Alexandre Wayenberg
+    
+     Founder &#38; CEO
+    
+    
+    
+    
+    
+     Martin Kessler
+    
+     Founder &#38; COO
+    
+    
+    
+    
+    
+     Lilla Laczo
+    
+     Marketing
+    
+    
+    
+    
+    
+     Philippe Rétornaz
+    
+     Head of software
+    
+    
+    
+    
+    
+     Feliks Yaretskiy
+    
+     Senior backend engineer
+    
+    
+    
+    
+    
+     Alexander Lux
+    
+     Production engineer
+    ```
 
- 
- 
- 
- Ama Marfo
- Operations / Finance
-
- 
- 
- 
- Andrew Stiegmann
- Engineering / DevOps
-
- 
-
- 
- We&#x27;re backed by
- Michael Siebel
- Partner / CEO
- Y Combinator
-
- 
- 
- 
- 
- 
- 
-
- Arlan Ha
-```
-
-- **Ama Marfo** — evidence `https://www.airfordable.com/our-story/`
-
-```text
-or my flight when I needed it. Saving to purchase only meant watching the price of the flight continue to go up, while the available credit on my credit card was still not enough for the ticket.” 
- - Ama Marfo, Co-Founder of Airfordable
-
- 
- The dilemmas presented by credit cards and budgeting are familiar to many people, and it was out of these struggles that Airfordable was born. With the belief that trav
-```
-
-**6. Founder database IDs and timestamps**
-
-| DB ID | Name | Created (first insert) | Updated (this validation) | Extraction |
-| --- | --- | --- | --- | --- |
-| `5652c157-c639-4271-ae45-b3559df579f3` | Emmanuel Buah | `2026-11-28T12:01:45.211821` | `2026-11-29T02:11:54.719013` | `llm` |
-| `91f53e3b-d1e9-4b71-869a-ce94ed244e17` | Ama Marfo | `2026-11-28T12:01:45.214204` | `2026-11-29T02:11:54.793649` | `llm` |
-
-**7. LinkedIn / public profile URLs**
-
-- Emmanuel Buah: none recorded (`NOT_FOUND`) — no URL was guessed
-- Ama Marfo: none recorded (`NOT_FOUND`) — no URL was guessed
-
-**8. Email discovery result**
-
-- Emmanuel Buah: status `unavailable` · verified public email `none` · unverified/general `team@airfordable.com` · contact channel `UNVERIFIED_EMAIL`
-- Ama Marfo: status `unavailable` · verified public email `none` · unverified/general `team@airfordable.com` · contact channel `UNVERIFIED_EMAIL`
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (4): Ama Marfo, Arlan Hamilton, Emmanuel Buah, Michael Siebel
-- After validation (2): Ama Marfo, Emmanuel Buah
-- Created during this validation: none
-- Removed during this validation: Arlan Hamilton, Michael Siebel
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "VERIFIED", "created": 0, "updated": 2, "founders": 2, "pages": ["https://www.airfordable.com/", "https://www.airfordable.com/our-story/", "https://www.airfordable.com/careers/", "https://www.ycombinator.com/companies/airfordable"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 2 (Alexandre Wayenberg, Martin Kessler), updated 0, removed 0 (—).
 
 ---
 
-## 3.7 Case 7 — Public founder profile links but no public email
+### 7. Aikido Technologies
 
-**1. Startup and database ID**
+- **Startup ID:** `28d1f9be-f1a8-453c-911a-e89f780d5485`
+- **Discovery source:** `yc_directory`
+- **Source row:** `d7b2b974-fbd2-4235-9430-7a1e97f9a483` · `yc_directory` · `https://www.ycombinator.com/companies/aikido-technologies` · retrieved `2026-11-28T11:44:04.148281`
+- **Source row:** `b12ea304-577c-468e-8454-5ad8eea9d201` · `website` · `https://www.aikidotechnologies.com` · retrieved `2026-11-28T11:57:23.520232`
+- **Website:** `https://www.aikidotechnologies.com`
+- **Industry:** Data Centers
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:54:54.217410`
+- **Founders identified:** 1
+- **Pages fetched:** 3 OK / 8 failed in pass 1; 3 OK / 8 failed in pass 2
+- **Pass 1 runtime:** 7026 ms · **Pass 2 runtime:** 6167 ms
 
-- Name: **Adalat AI**
-- `startup_companies.id`: `c87cc568-def7-49d1-bd8c-58fe0dc2c6ae`
-- Website: `https://adalat.ai/`
-- Founder discovery status: `VERIFIED`
-- Extraction method: `llm`
-- `founder_checked_at`: `2026-11-29T02:11:54.828388`
-
-**2. Discovery source and source URL**
-
-- `discovery_source`: `yc_directory`
-
-| Source row | Type | URL | Retrieved |
-| --- | --- | --- | --- |
-| `bc4e5872-e9d7-495f-bc1f-bdd4df11cb04` | `yc_directory` | `https://www.ycombinator.com/companies/adalat-ai` | `2026-11-28T11:44:04.201114` |
-| `cde420e5-718b-4b5e-8620-d7e07ec52077` | `website` | `https://www.adalat.ai/` | `2026-11-28T15:56:05.600934` |
-
-**3. Website research URLs and HTTP statuses**
-
-Latest run: **7 unique successful / 7 unique failed** fetches.
+**Fetched URLs and HTTP statuses (pass 1)**
 
 | Outcome | HTTP | Kind | URL | Final URL / error |
 | --- | ---: | --- | --- | --- |
-| OK | 200 | `homepage` | `https://adalat.ai` | https://www.adalat.ai/ |
-| OK | 200 | `contact` | `https://www.adalat.ai/#contact` | https://www.adalat.ai/#contact |
-| OK | 200 | `homepage` | `https://www.adalat.ai/careers` | https://www.adalat.ai/careers |
-| OK | 200 | `team` | `https://www.adalat.ai/about-us` | https://www.adalat.ai/about-us |
-| FAILED | 404 | `team` | `https://adalat.ai/about` | HTTP 404 for https://adalat.ai/about |
-| FAILED | 404 | `team` | `https://adalat.ai/team` | HTTP 404 for https://adalat.ai/team |
-| FAILED | 404 | `team` | `https://adalat.ai/leadership` | HTTP 404 for https://adalat.ai/leadership |
-| FAILED | 404 | `team` | `https://adalat.ai/people` | HTTP 404 for https://adalat.ai/people |
-| FAILED | 404 | `team` | `https://adalat.ai/company` | HTTP 404 for https://adalat.ai/company |
-| OK | 200 | `team` | `https://adalat.ai/about-us` | https://www.adalat.ai/about-us |
-| FAILED | 404 | `contact` | `https://adalat.ai/contact` | HTTP 404 for https://adalat.ai/contact |
-| FAILED | 404 | `contact` | `https://adalat.ai/contact-us` | HTTP 404 for https://adalat.ai/contact-us |
-| OK | 200 | `homepage` | `https://adalat.ai/careers` | https://www.adalat.ai/careers |
-| OK | 200 | `registry` | `https://www.ycombinator.com/companies/adalat-ai` | https://www.ycombinator.com/companies/adalat-ai |
+| OK | 200 | `homepage` | `https://www.aikidotechnologies.com` | https://www.aikidotechnologies.com |
+| OK | 200 | `team` | `https://www.aikidotechnologies.com/about` | https://www.aikidotechnologies.com/about |
+| FAILED | 404 | `team` | `https://www.aikidotechnologies.com/team` | HTTP 404 for https://www.aikidotechnologies.com/team |
+| FAILED | 404 | `team` | `https://www.aikidotechnologies.com/leadership` | HTTP 404 for https://www.aikidotechnologies.com/leadership |
+| FAILED | 404 | `team` | `https://www.aikidotechnologies.com/people` | HTTP 404 for https://www.aikidotechnologies.com/people |
+| FAILED | 404 | `team` | `https://www.aikidotechnologies.com/company` | HTTP 404 for https://www.aikidotechnologies.com/company |
+| FAILED | 404 | `team` | `https://www.aikidotechnologies.com/about-us` | HTTP 404 for https://www.aikidotechnologies.com/about-us |
+| FAILED | 404 | `contact` | `https://www.aikidotechnologies.com/contact` | HTTP 404 for https://www.aikidotechnologies.com/contact |
+| FAILED | 404 | `contact` | `https://www.aikidotechnologies.com/contact-us` | HTTP 404 for https://www.aikidotechnologies.com/contact-us |
+| FAILED | 404 | `homepage` | `https://www.aikidotechnologies.com/careers` | HTTP 404 for https://www.aikidotechnologies.com/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/aikido-technologies` | https://www.ycombinator.com/companies/aikido-technologies |
 
-**4. Extracted founder names and designations**
+**Founder / leadership records (final state)**
 
-| Name | Designation | Identity | Designation | Profile | Email | Contact status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Arghya Bhattacharya** | Co-founder and Chief Technology Officer | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `PROFILE_ONLY` |
-| **Utkarsh Saxena** | Co-founder and Chief Executive Officer | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `PROFILE_ONLY` |
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Sam Kanner** | Leadership | Chief Executive Officer | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `UNVERIFIED_EMAIL` | pre-existing |
 
-**5. Exact evidence excerpts**
+**Database IDs, timestamps and evidence**
 
-- **Arghya Bhattacharya** — evidence `https://www.adalat.ai/about-us`
+- **Sam Kanner** · `founders.id = 617c0aeb-bccc-49ea-935f-0344a1d7516e`
+  - Evidence URL: `https://www.aikidotechnologies.com/about`
+  - Created: `2026-11-28T13:01:58.571366` · last verified: `2026-11-29T03:54:54.217410` · row updated: `2026-11-29T03:55:01.233926`
+  - Extraction method: `llm`
+  - Public profile: `https://www.linkedin.com/in/sam-kanner/`
+  - Email: status `unavailable` · verified public `none` · general/unverified `info@aikidotechnologies.com`
+  - Evidence excerpt:
 
-```text
-yer in India’s LGBTQ+ rights
- movement, contributing to the campaign for marriage equality before the Supreme Court of India ( The
- Independent , Outlook
- India and NDTV ) . 
+    ```text
+    n our society.
+    we come to work every day thrilled to build technologies that enable a clean and abundant future.
+    
+    we need to deploy a lot. And we&#x27;ll need LOTS of Help To Get There.
+    
+     Our team
+     Sam Kanner
+     Chief Executive Officer
+     PhD University of California Berkeley. Go Bears. Former Head of R&D at Principle Power. Enjoys debugging OrcaFlex simulations. Likes running, swimming and enjoying the ocean
+    ```
 
- 
-
- 
- Read less
-
- 
-
- 
-
- Arghya Bhattacharya
-
- 
- 
- Co-founder and Chief Technology Officer
-
- Arghya Bhattacharya , co-founder and CTO, is a leading AI and machine learning researcher. He holds a
- bachelor’s in computer science and a master’s in
-```
-
-- **Utkarsh Saxena** — evidence `https://www.adalat.ai/about-us`
-
-```text
-30-50%
-
- Reduction in case timelines
-
- 
- 30-50%
-
- Reduction in case timelines
-
- 
- 30-50%
-
- Reduction in case timelines
-
- 
- 
- Our People
-
- Meet the people who are the heart of the team
-
- Founders
-
- 
-
- Utkarsh Saxena​​
-
- 
- 
- Co-founder and Chief Executive Officer
-
- Utkarsh Saxena, co-founder & CEO, has seen the legal system from multiple vantage points. He was a law clerk on the Supreme Court of India, practiced
-```
-
-**6. Founder database IDs and timestamps**
-
-| DB ID | Name | Created (first insert) | Updated (this validation) | Extraction |
-| --- | --- | --- | --- | --- |
-| `5d406e69-f6fb-42ee-ae8d-c75bdfd77782` | Arghya Bhattacharya | `2026-11-28T15:56:13.559161` | `2026-11-29T02:12:14.916733` | `llm` |
-| `ab3f1158-d36a-475d-b283-d2a7689500ba` | Utkarsh Saxena | `2026-11-29T01:57:31.518691` | `2026-11-29T02:12:14.813127` | `llm` |
-
-**7. LinkedIn / public profile URLs**
-
-- Arghya Bhattacharya: `https://www.linkedin.com/in/arghya-bhattacharya/` (`VERIFIED`)
-- Utkarsh Saxena: `https://www.linkedin.com/in/utkarsh-saxena-2048636a/` (`VERIFIED`)
-
-**8. Email discovery result**
-
-- Arghya Bhattacharya: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `PROFILE_ONLY`
-- Utkarsh Saxena: status `unavailable` · verified public email `none` · unverified/general `none` · contact channel `PROFILE_ONLY`
-
-**9. Did the records exist before this execution?**
-
-- Baseline before validation (2): Arghya Bhattacharya, Vishal Sikka
-- After validation (2): Arghya Bhattacharya, Utkarsh Saxena
-- Created during this validation: Utkarsh Saxena
-- Removed during this validation: Vishal Sikka
-
-**10. Was any seed, fixture, hardcoded mapping or mock used?**
-
-- **No.** Only the startup name was selected by the harness. Founder names,
-  roles, profile links and emails were produced by the live pipeline. No
-  factories, fixtures, seed rows or mocked HTTP responses were used.
-
-**Run result:** `{"ok": true, "status": "VERIFIED", "created": 0, "updated": 2, "founders": 2, "pages": ["https://www.adalat.ai/", "https://www.adalat.ai/#contact", "https://www.adalat.ai/careers", "https://www.adalat.ai/about-us", "https://www.ycombinator.com/companies/adalat-ai"], "extraction_method": "llm", "reason": null}`
+**Run 1 outcome:** created 0 (—), updated 1, removed 0 (—).
 
 ---
 
-## 4. Cross-cutting checks
+### 8. Airbyte
 
-| Requirement | Evidence |
+- **Startup ID:** `d52a0713-9af1-49ed-a7f4-a885953fbea2`
+- **Discovery source:** `yc_directory`
+- **Source row:** `4e0f4f8f-d4ad-40ba-89df-800325249b6b` · `yc_directory` · `https://www.ycombinator.com/companies/airbyte` · retrieved `2026-11-28T11:44:04.157606`
+- **Source row:** `ce16270d-5f7d-40c7-8d79-badb9d62dad7` · `website` · `https://airbyte.com/` · retrieved `2026-11-28T11:57:50.516493`
+- **Website:** `https://airbyte.com/`
+- **Industry:** Data Integration
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:55:07.424381`
+- **Founders identified:** 2
+- **Pages fetched:** 7 OK / 0 failed in pass 1; 7 OK / 0 failed in pass 2
+- **Pass 1 runtime:** 10862 ms · **Pass 2 runtime:** 6212 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://airbyte.com` | https://airbyte.com |
+| OK | 200 | `team` | `https://airbyte.com/company/talk-to-sales` | https://airbyte.com/company/talk-to-sales |
+| OK | 200 | `team` | `https://airbyte.com/company/about-us` | https://airbyte.com/company/about-us |
+| OK | 200 | `team` | `https://airbyte.com/company/press` | https://airbyte.com/company/press |
+| OK | 200 | `team` | `https://airbyte.com/company/careers` | https://airbyte.com/company/careers |
+| OK | 200 | `team` | `https://airbyte.com/company/privacy-policy` | https://airbyte.com/company/privacy-policy |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airbyte` | https://www.ycombinator.com/companies/airbyte |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Michel Tricot** | Founder | CEO and Co-Founder | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` | new |
+| **Jean Lafleur** | Founder | COO and Co-Founder | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` | new |
+
+**Database IDs, timestamps and evidence**
+
+- **Michel Tricot** · `founders.id = 2c1938fc-c8e3-4ceb-8da9-2a13566fbb02`
+  - Evidence URL: `https://www.ycombinator.com/companies/airbyte`
+  - Created: `2026-11-29T03:55:18.265849` · last verified: `2026-11-29T03:55:07.424381` · row updated: `2026-11-29T03:55:18.266530`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `security@airbyte.io`
+  - Evidence excerpt:
+
+    ```text
+    he open-source version, or go hybrid: we manage the control plane, your data never leaves your environment. Trusted by 20% of the Fortune 500 and over 40,000 companies worldwide.
+    
+     Active Founders
+    
+     Michel Tricot Founder/CEO
+     Co-founder & CEO of Airbyte.
+    
+    I’ve been working in data since 2007. In 2011 I join LiveRamp where I was Head of Integrations and Director of Engineering. My team built and scaled over 1,
+    ```
+
+- **Jean Lafleur** · `founders.id = e37a51c2-5042-4000-b835-2b0d69295ac3`
+  - Evidence URL: `https://airbyte.com/company/about-us`
+  - Created: `2026-11-29T03:55:18.277070` · last verified: `2026-11-29T03:55:07.424381` · row updated: `2026-11-29T03:55:18.277448`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `security@airbyte.io`
+  - Evidence excerpt:
+
+    ```text
+    lost the same engineering hours to the same solved problems. Data integration was the plumbing that every data team needed
+    and nobody wanted to build.
+    
+    
+    
+    
+     The Pivot
+    
+     In January 2020, Michel and Jean Lafleur joined Y Combinator&#x27;s W20 batch as a "pre-idea" company: two founders with deep experience in a problem space, looking for the right product. Their first idea targeted marketing teams. Then COVI
+    ```
+
+**Run 1 outcome:** created 2 (Jean Lafleur, Michel Tricot), updated 0, removed 0 (—).
+
+---
+
+### 9. AICE
+
+- **Startup ID:** `88eed6e8-6b89-4dd6-905e-299d90329771`
+- **Discovery source:** `yc_directory`
+- **Source row:** `e534cd70-9fc7-4031-bc14-ace76944df3c` · `yc_directory` · `https://www.ycombinator.com/companies/aice` · retrieved `2026-11-28T11:44:04.164723`
+- **Source row:** `ff830cc4-ac6f-4704-b78c-aeb509e3dd14` · `website` · `https://aicepower.com` · retrieved `2026-11-28T11:58:04.195677`
+- **Website:** `https://aicepower.com`
+- **Industry:** Defense
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:55:24.513532`
+- **Founders identified:** 2
+- **Pages fetched:** 5 OK / 7 failed in pass 1; 5 OK / 7 failed in pass 2
+- **Pass 1 runtime:** 9844 ms · **Pass 2 runtime:** 10916 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://aicepower.com` | https://aicepower.com |
+| OK | 200 | `team` | `https://aicepower.com/company` | https://aicepower.com/company |
+| OK | 200 | `homepage` | `https://aicepower.com/updates` | https://aicepower.com/updates |
+| FAILED | 404 | `team` | `https://aicepower.com/about` | HTTP 404 for https://aicepower.com/about |
+| FAILED | 404 | `team` | `https://aicepower.com/team` | HTTP 404 for https://aicepower.com/team |
+| FAILED | 404 | `team` | `https://aicepower.com/leadership` | HTTP 404 for https://aicepower.com/leadership |
+| FAILED | 404 | `team` | `https://aicepower.com/people` | HTTP 404 for https://aicepower.com/people |
+| FAILED | 404 | `team` | `https://aicepower.com/about-us` | HTTP 404 for https://aicepower.com/about-us |
+| FAILED | 404 | `contact` | `https://aicepower.com/contact` | HTTP 404 for https://aicepower.com/contact |
+| FAILED | 404 | `contact` | `https://aicepower.com/contact-us` | HTTP 404 for https://aicepower.com/contact-us |
+| OK | 200 | `homepage` | `https://aicepower.com/careers` | https://aicepower.com/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/aice` | https://www.ycombinator.com/companies/aice |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Grégoire Chomette** | Founder | Co-founder & CEO | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` | pre-existing |
+| **Rémi Bouteiller** | Founder | Co-founder & CTO | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `UNVERIFIED_EMAIL` | pre-existing |
+
+**Database IDs, timestamps and evidence**
+
+- **Grégoire Chomette** · `founders.id = 1a530bb9-3e02-4c5d-9f80-b10eecd1a862`
+  - Evidence URL: `https://aicepower.com`
+  - Created: `2026-11-28T11:58:20.442904` · last verified: `2026-11-29T03:55:24.513532` · row updated: `2026-11-29T03:55:34.339720`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `contact@aicepower.com`
+  - Evidence excerpt:
+
+    ```text
+    and hardware engineering.
+    
+    
+     04 The company
+     Technical founders. One system.
+     AICE combines defense simulation, embedded systems, autonomy, and hardware industrialization in one founding team.
+    
+    
+     Grégoire Chomette and Rémi Bouteiller · AICE co-founders Co-founder & CEO
+     Grégoire Chomette
+     MIT aerospace engineer. Built military drone simulation systems and worked with NASA&#x27;s Planetary Defense group.
+     Co-fo
+    ```
+
+- **Rémi Bouteiller** · `founders.id = 40dfccd8-c156-4c94-88fe-3fbc8733a0df`
+  - Evidence URL: `https://aicepower.com`
+  - Created: `2026-11-28T11:58:20.446173` · last verified: `2026-11-29T03:55:24.513532` · row updated: `2026-11-29T03:55:34.348557`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `contact@aicepower.com`
+  - Evidence excerpt:
+
+    ```text
+    ing.
+    
+    
+     04 The company
+     Technical founders. One system.
+     AICE combines defense simulation, embedded systems, autonomy, and hardware industrialization in one founding team.
+    
+    
+     Grégoire Chomette and Rémi Bouteiller · AICE co-founders Co-founder & CEO
+     Grégoire Chomette
+     MIT aerospace engineer. Built military drone simulation systems and worked with NASA&#x27;s Planetary Defense group.
+     Co-founder & CTO
+     Rémi Bo
+    ```
+
+**Run 1 outcome:** created 0 (—), updated 2, removed 0 (—).
+
+---
+
+### 10. Outschool
+
+- **Startup ID:** `80ed0af0-f225-4bdb-84b4-9b15b615c1fa`
+- **Discovery source:** `yc_directory`
+- **Source row:** `d08895c0-09e3-4a7d-8acf-cfb011134902` · `yc_directory` · `https://www.ycombinator.com/companies/outschool` · retrieved `2026-11-29T02:02:42.307441`
+- **Website:** `http://outschool.com`
+- **Industry:** Education
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:55:45.290097`
+- **Founders identified:** 1
+- **Pages fetched:** 12 OK / 0 failed in pass 1; 12 OK / 0 failed in pass 2
+- **Pass 1 runtime:** 11940 ms · **Pass 2 runtime:** 12742 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `http://outschool.com` | https://outschool.com/ |
+| OK | 200 | `team` | `http://outschool.com/about` | https://outschool.com/about |
+| OK | 200 | `team` | `http://outschool.com/team` | https://outschool.com/team |
+| OK | 200 | `team` | `http://outschool.com/leadership` | https://outschool.com/teachership |
+| OK | 200 | `team` | `http://outschool.com/people` | https://outschool.com/people |
+| OK | 200 | `team` | `http://outschool.com/company` | https://outschool.com/company |
+| OK | 200 | `team` | `http://outschool.com/about-us` | https://outschool.com/about-us |
+| OK | 200 | `contact` | `http://outschool.com/contact` | https://outschool.com/contact |
+| OK | 200 | `contact` | `http://outschool.com/contact-us` | https://outschool.com/contact-us |
+| OK | 200 | `homepage` | `http://outschool.com/careers` | https://outschool.com/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/outschool` | https://www.ycombinator.com/companies/outschool |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Brian Co** | Leadership | CEO | `VERIFIED` | `PARTIALLY_VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | new |
+
+**Database IDs, timestamps and evidence**
+
+- **Brian Co** · `founders.id = e05882d5-ef40-4847-a32c-5e95c98a6ad5`
+  - Evidence URL: `https://outschool.com/careers`
+  - Created: `2026-11-29T03:55:57.221537` · last verified: `2026-11-29T03:55:45.290097` · row updated: `2026-11-29T03:55:57.221957`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
+
+    ```text
+    e (U.S.)
+    
+     Apply
+    
+    
+     Senior Software Engineer, Fullstack
+     South Korea
+    
+     Apply
+    
+    
+     Public Funding Operations Manager
+     Remote (U.S. & Canada)
+    
+     Apply
+    
+    
+     FROM OUR LEADERSHIP TEAM
+     Outschool Welcomes Brian Co as CEO
+     Read More
+    
+    
+     Our Investors
+     Outschool is proud to have great partners and backers including:
+    
+    
+    
+     About
+     Company DEIB Statement Careers Blog Press Insider Program Events
+     Learn
+     Browse Cla
+    ```
+
+**Run 1 outcome:** created 1 (Brian Co), updated 0, removed 0 (—).
+
+---
+
+### 11. Airthium
+
+- **Startup ID:** `6225992a-808b-449d-a78a-99b7e15d2ee6`
+- **Discovery source:** `yc_directory`
+- **Source row:** `d7cc6c85-14cf-4dee-8873-e969d05042af` · `yc_directory` · `https://www.ycombinator.com/companies/airthium` · retrieved `2026-11-28T11:44:04.177429`
+- **Source row:** `4c94a39d-c374-4943-a997-17008c833f2c` · `website` · `https://airthium.com/` · retrieved `2026-11-28T13:09:13.915313`
+- **Website:** `http://www.airthium.com`
+- **Industry:** Energy
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:56:09.988557`
+- **Founders identified:** 2
+- **Pages fetched:** 5 OK / 9 failed in pass 1; 5 OK / 9 failed in pass 2
+- **Pass 1 runtime:** 8639 ms · **Pass 2 runtime:** 8382 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `http://www.airthium.com` | https://airthium.com/ |
+| OK | 200 | `team` | `https://airthium.com/#team` | https://airthium.com/#team |
+| OK | 200 | `contact` | `https://airthium.com/#contact` | https://airthium.com/#contact |
+| FAILED | 404 | `team` | `http://www.airthium.com/about` | HTTP 404 for http://www.airthium.com/about |
+| FAILED | 404 | `team` | `http://www.airthium.com/team` | HTTP 404 for http://www.airthium.com/team |
+| FAILED | 404 | `team` | `http://www.airthium.com/leadership` | HTTP 404 for http://www.airthium.com/leadership |
+| FAILED | 404 | `team` | `http://www.airthium.com/people` | HTTP 404 for http://www.airthium.com/people |
+| FAILED | 404 | `team` | `http://www.airthium.com/company` | HTTP 404 for http://www.airthium.com/company |
+| FAILED | 404 | `team` | `http://www.airthium.com/about-us` | HTTP 404 for http://www.airthium.com/about-us |
+| FAILED | 404 | `contact` | `http://www.airthium.com/contact` | HTTP 404 for http://www.airthium.com/contact |
+| FAILED | 404 | `contact` | `http://www.airthium.com/contact-us` | HTTP 404 for http://www.airthium.com/contact-us |
+| FAILED | 404 | `homepage` | `http://www.airthium.com/careers` | HTTP 404 for http://www.airthium.com/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/airthium` | https://www.ycombinator.com/companies/airthium |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Andreï KLOCHKO** | Founder | CEO / CSO, Co-founder | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `UNVERIFIED_EMAIL` | pre-existing |
+| **Franck LAHAYE** | Founder | COO, Co-founder | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `UNVERIFIED_EMAIL` | pre-existing |
+
+**Database IDs, timestamps and evidence**
+
+- **Andreï KLOCHKO** · `founders.id = a912e47b-b067-4e51-aa75-5131bb9bf213`
+  - Evidence URL: `https://airthium.com/#team`
+  - Created: `2026-11-28T13:10:18.705590` · last verified: `2026-11-29T03:56:09.988557` · row updated: `2026-11-29T03:56:18.609225`
+  - Extraction method: `llm`
+  - Public profile: `https://www.linkedin.com/in/andreiklochko/`
+  - Email: status `unavailable` · verified public `none` · general/unverified `contact@airthium.com`
+  - Evidence excerpt:
+
+    ```text
+    neers and PhDs, combining thermodynamics, mechanical engineering, and industrial experience with an in-house prototyping platform.
+     2
+     Co-founders
+    
+     + 13
+     Engineers & PhDs
+    
+     6
+     Advisors
+    
+     Leadership
+     Andreï KLOCHKO
+     CEO / CSO, Co-founder
+     Ph.D. plasma physics, Ecole Polytechnique
+    
+     Franck LAHAYE
+     COO, Co-founder
+     Ex-Sales Director EMEA, Intelsat. Entrepreneur
+    
+     Advisory Board
+     Laurent Carlier
+     CEO, LCI Group
+    ```
+
+- **Franck LAHAYE** · `founders.id = 57c28d3d-3076-4f0c-8961-4ad3641a3a29`
+  - Evidence URL: `https://airthium.com/#team`
+  - Created: `2026-11-28T13:10:18.712234` · last verified: `2026-11-29T03:56:09.988557` · row updated: `2026-11-29T03:56:18.615330`
+  - Extraction method: `llm`
+  - Public profile: `https://www.linkedin.com/in/francklahaye/`
+  - Email: status `unavailable` · verified public `none` · general/unverified `contact@airthium.com`
+  - Evidence excerpt:
+
+    ```text
+    erience with an in-house prototyping platform.
+     2
+     Co-founders
+    
+     + 13
+     Engineers & PhDs
+    
+     6
+     Advisors
+    
+     Leadership
+     Andreï KLOCHKO
+     CEO / CSO, Co-founder
+     Ph.D. plasma physics, Ecole Polytechnique
+    
+     Franck LAHAYE
+     COO, Co-founder
+     Ex-Sales Director EMEA, Intelsat. Entrepreneur
+    
+     Advisory Board
+     Laurent Carlier
+     CEO, LCI Group
+     Boiler Manufacturer
+    
+     Jonathan Howes
+     Former CTO, Isentropic Ltd.
+     Engine design
+    ```
+
+**Run 1 outcome:** created 0 (—), updated 2, removed 1 (Thermal Energy Storage Expert).
+
+---
+
+### 12. FutureAdvisor
+
+- **Startup ID:** `cdd6fdbe-e204-460d-a6c5-8309c446f84d`
+- **Discovery source:** `yc_directory`
+- **Source row:** `784af4cc-d7e3-495f-9754-20968765b27d` · `yc_directory` · `https://www.ycombinator.com/companies/futureadvisor` · retrieved `2026-11-29T02:02:42.266801`
+- **Website:** `http://futureadvisor.com`
+- **Industry:** Fintech
+- **Founder discovery status:** `PARTIALLY_VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:56:27.025379`
+- **Founders identified:** 1
+- **Pages fetched:** 1 OK / 11 failed in pass 1; 1 OK / 11 failed in pass 2
+- **Pass 1 runtime:** 4264 ms · **Pass 2 runtime:** 4239 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| FAILED | — | `homepage` | `http://futureadvisor.com` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `team` | `http://futureadvisor.com/about` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `team` | `http://futureadvisor.com/team` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `team` | `http://futureadvisor.com/leadership` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `team` | `http://futureadvisor.com/people` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `team` | `http://futureadvisor.com/company` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `team` | `http://futureadvisor.com/about-us` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `contact` | `http://futureadvisor.com/contact` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `contact` | `http://futureadvisor.com/contact-us` | [Errno 11001] getaddrinfo failed |
+| FAILED | — | `homepage` | `http://futureadvisor.com/careers` | [Errno 11001] getaddrinfo failed |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/futureadvisor` | https://www.ycombinator.com/companies/futureadvisor |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Bo Lu** | Founder | Founder/CEO | `PARTIALLY_VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | new |
+
+**Database IDs, timestamps and evidence**
+
+- **Bo Lu** · `founders.id = 14bfc27f-ec29-4771-8c15-f8ff5f2d69e2`
+  - Evidence URL: `https://www.ycombinator.com/companies/futureadvisor`
+  - Created: `2026-11-29T03:56:31.280369` · last verified: `2026-11-29T03:56:27.025379` · row updated: `2026-11-29T03:56:31.280991`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
+
+    ```text
+    ontent containing violations of securities regulations; lewdness, personal attacks or obscenity; comments irrelevant to the topic at hand; or unsolicited advertisements and spam.
+    
+     Active Founders
+    
+     Bo Lu Founder/CEO
+     Current at Clipboard Health (W17) as Co-CEO.
+    Was CEO of FutureAdvisor, acquired by BlackRock (NYSE:BLK) post Series B.
+    Microsoft alum as a PM.
+    University of Illinois Urbana Champaign C
+    ```
+
+**Run 1 outcome:** created 1 (Bo Lu), updated 0, removed 0 (—).
+
+---
+
+### 13. TetraScience
+
+- **Startup ID:** `7fc5936f-ffc6-4c10-92a4-e40a814e7dd8`
+- **Discovery source:** `yc_directory`
+- **Source row:** `978cf3a3-7cb2-477b-82a5-cafd19644df3` · `yc_directory` · `https://www.ycombinator.com/companies/tetrascience` · retrieved `2026-11-29T02:02:42.391292`
+- **Website:** `https://www.tetrascience.com`
+- **Industry:** Healthcare
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:56:35.540280`
+- **Founders identified:** 1
+- **Pages fetched:** 8 OK / 6 failed in pass 1; 8 OK / 6 failed in pass 2
+- **Pass 1 runtime:** 8811 ms · **Pass 2 runtime:** 7677 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://www.tetrascience.com` | https://www.tetrascience.com |
+| OK | 200 | `team` | `https://www.tetrascience.com/company/news` | https://www.tetrascience.com/company/news |
+| OK | 200 | `team` | `https://www.tetrascience.com/company/events` | https://www.tetrascience.com/company/events |
+| OK | 200 | `contact` | `https://www.tetrascience.com/contact-us` | https://www.tetrascience.com/contact-us |
+| OK | 200 | `team` | `https://www.tetrascience.com/company/about` | https://www.tetrascience.com/company/about |
+| OK | 200 | `team` | `https://www.tetrascience.com/about` | https://www.tetrascience.com/company/about |
+| FAILED | 404 | `team` | `https://www.tetrascience.com/team` | HTTP 404 for https://www.tetrascience.com/team |
+| FAILED | 404 | `team` | `https://www.tetrascience.com/leadership` | HTTP 404 for https://www.tetrascience.com/leadership |
+| FAILED | 404 | `team` | `https://www.tetrascience.com/people` | HTTP 404 for https://www.tetrascience.com/people |
+| FAILED | 404 | `team` | `https://www.tetrascience.com/company` | HTTP 404 for https://www.tetrascience.com/company |
+| FAILED | 404 | `team` | `https://www.tetrascience.com/about-us` | HTTP 404 for https://www.tetrascience.com/about-us |
+| FAILED | 404 | `contact` | `https://www.tetrascience.com/contact` | HTTP 404 for https://www.tetrascience.com/contact |
+| OK | 200 | `homepage` | `https://www.tetrascience.com/careers` | https://apply.workable.com/tetrascience/ |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/tetrascience` | https://www.ycombinator.com/companies/tetrascience |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Patrick Grady** | Founder | Founder, Chairman, and CEO | `VERIFIED` | `VERIFIED` | `VERIFIED` | `unavailable` | `CONTACT_FORM_AVAILABLE` | new |
+
+**Database IDs, timestamps and evidence**
+
+- **Patrick Grady** · `founders.id = 218286c7-a425-4d4e-943b-5767c48317e0`
+  - Evidence URL: `https://www.tetrascience.com/company/about`
+  - Created: `2026-11-29T03:56:44.346693` · last verified: `2026-11-29T03:56:35.540280` · row updated: `2026-11-29T03:56:44.347137`
+  - Extraction method: `llm`
+  - Public profile: `https://www.linkedin.com/in/patrickwgrady/`
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
+
+    ```text
+    nce in everything we do, sweating the details that enable significant achievements. We combine intellectual horsepower with curiosity and humility to keep learning and evolving.
+    
+    
+     Leadership
+    
+    
+    
+    
+     Patrick Grady
+     Founder, Chairman, and CEO
+    
+    
+     Siping “Spin” Wang
+     Founder and Field CTO
+    
+    
+     James Orsillo
+     Chief Financial Officer
+    
+    
+     Ellen DiPasquale
+     Chief Human Resources Officer
+    
+    
+     Matt Studney
+     Chief Custom
+    ```
+
+**Run 1 outcome:** created 1 (Patrick Grady), updated 0, removed 0 (—).
+
+---
+
+### 14. Oklo
+
+- **Startup ID:** `9dfa80d3-00bb-431b-aa80-85c6fb29ab4d`
+- **Discovery source:** `yc_directory`
+- **Source row:** `c828eadd-1a37-4c59-ac8e-d0abdfc1c6c5` · `yc_directory` · `https://www.ycombinator.com/companies/oklo` · retrieved `2026-11-29T02:02:42.152655`
+- **Website:** `http://oklo.com`
+- **Industry:** Industrials
+- **Founder discovery status:** `VERIFIED` · extraction method `llm` · checked at `2026-11-29T03:56:52.040369`
+- **Founders identified:** 2
+- **Pages fetched:** 11 OK / 5 failed in pass 1; 11 OK / 5 failed in pass 2
+- **Pass 1 runtime:** 17486 ms · **Pass 2 runtime:** 17308 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `http://oklo.com` | https://oklo.com/ |
+| OK | 200 | `team` | `https://oklo.com/about` | https://oklo.com/about |
+| OK | 200 | `team` | `https://oklo.com/about/company-overview` | https://oklo.com/about/company-overview |
+| OK | 200 | `team` | `https://oklo.com/about/leadership` | https://oklo.com/about/leadership |
+| OK | 200 | `team` | `https://oklo.com/about/careers` | https://oklo.com/about/careers |
+| OK | 200 | `team` | `http://oklo.com/about` | https://oklo.com/about |
+| FAILED | 404 | `team` | `http://oklo.com/team` | HTTP 404 for http://oklo.com/team |
+| OK | 200 | `team` | `http://oklo.com/leadership` | https://oklo.com/about/leadership |
+| FAILED | 404 | `team` | `http://oklo.com/people` | HTTP 404 for http://oklo.com/people |
+| FAILED | 404 | `team` | `http://oklo.com/company` | HTTP 404 for http://oklo.com/company |
+| FAILED | 404 | `team` | `http://oklo.com/about-us` | HTTP 404 for http://oklo.com/about-us |
+| OK | 200 | `contact` | `http://oklo.com/contact` | https://oklo.com/about |
+| FAILED | 404 | `contact` | `http://oklo.com/contact-us` | HTTP 404 for http://oklo.com/contact-us |
+| OK | 200 | `homepage` | `http://oklo.com/careers` | https://oklo.com/about/careers |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/oklo` | https://www.ycombinator.com/companies/oklo |
+
+**Founder / leadership records (final state)**
+
+| Name | Role class | Designation | Identity | Designation | Profile | Email | Contact status | Inserted in run 1? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Jacob DeWitte** | Founder | Co-founder and CEO | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | new |
+| **Caroline DeWitte** | Founder | Co-founder and COO | `VERIFIED` | `VERIFIED` | `NOT_FOUND` | `unavailable` | `CONTACT_NOT_FOUND` | new |
+
+**Database IDs, timestamps and evidence**
+
+- **Jacob DeWitte** · `founders.id = 694331a0-1738-495a-bc32-9ffe5b471c49`
+  - Evidence URL: `https://oklo.com/about/leadership`
+  - Created: `2026-11-29T03:57:09.496440` · last verified: `2026-11-29T03:56:52.040369` · row updated: `2026-11-29T03:57:09.496873`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
+
+    ```text
+    r delivery model focused on delivering clean power, securing fuel, and producing critical materials for healthcare, industrial, space, defense, and research applications.
+    
+    
+     Executive management
+    
+     Jacob DeWitte
+     Co-founder and CEO
+    
+    
+     Caroline DeWitte
+     Co-founder and COO
+    
+    
+     R. Craig Bealmear
+     Chief Financial Officer
+    
+    
+     Alexandra Renner
+     Chief Product Officer
+    
+    
+     Bill Goodwin
+     Chief Strategy Officer
+    
+    
+     Jo
+    ```
+
+- **Caroline DeWitte** · `founders.id = 7231e7ba-c51b-4b5d-b4a9-4111f9199347`
+  - Evidence URL: `https://oklo.com/about/leadership`
+  - Created: `2026-11-29T03:57:09.516333` · last verified: `2026-11-29T03:56:52.040369` · row updated: `2026-11-29T03:57:09.516774`
+  - Extraction method: `llm`
+  - Public profile: none (`NOT_FOUND`)
+  - Email: status `unavailable` · verified public `none` · general/unverified `none`
+  - Evidence excerpt:
+
+    ```text
+    clean power, securing fuel, and producing critical materials for healthcare, industrial, space, defense, and research applications.
+    
+    
+     Executive management
+    
+     Jacob DeWitte
+     Co-founder and CEO
+    
+    
+     Caroline DeWitte
+     Co-founder and COO
+    
+    
+     R. Craig Bealmear
+     Chief Financial Officer
+    
+    
+     Alexandra Renner
+     Chief Product Officer
+    
+    
+     Bill Goodwin
+     Chief Strategy Officer
+    
+    
+     John Hanson
+     Chief of Staff
+    
+    
+     Vivek Naray
+    ```
+
+**Run 1 outcome:** created 2 (Caroline DeWitte, Jacob DeWitte), updated 0, removed 0 (—).
+
+---
+
+### 15. AI Insurance
+
+- **Startup ID:** `0e5b4abe-5966-44aa-a164-0240ebb91ce1`
+- **Discovery source:** `yc_directory`
+- **Source row:** `3f68e394-9dc1-4fce-a81c-37656e8139bc` · `yc_directory` · `https://www.ycombinator.com/companies/ai-insurance` · retrieved `2026-11-28T11:44:04.158999`
+- **Source row:** `e926004c-98c2-4060-af88-0fa1bc8e6198` · `website` · `https://aiinsurance.io/` · retrieved `2026-11-28T15:12:21.769980`
+- **Website:** `https://www.aiinsurance.io`
+- **Industry:** Insurtech; insurance management software
+- **Founder discovery status:** `NOT_FOUND` · extraction method `llm` · checked at `2026-11-29T03:57:26.848877`
+- **Founders identified:** 0
+- **Pages fetched:** 7 OK / 0 failed in pass 1; 7 OK / 0 failed in pass 2
+- **Pass 1 runtime:** 7216 ms · **Pass 2 runtime:** 8679 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://www.aiinsurance.io` | https://aiinsurance.io/ |
+| OK | 200 | `team` | `https://aiinsurance.io/about-us` | https://aiinsurance.io/about-us |
+| OK | 200 | `homepage` | `https://aiinsurance.io/features/submission-parsing` | https://aiinsurance.io/features/submission-parsing |
+| OK | 200 | `homepage` | `https://aiinsurance.io/features/bordereaux-parsing` | https://aiinsurance.io/features/bordereaux-parsing |
+| OK | 200 | `homepage` | `https://aiinsurance.io/features/claims-management-software` | https://aiinsurance.io/features/claims-management-software |
+| OK | 200 | `homepage` | `https://aiinsurance.io/use-cases/mga-insurance-software` | https://aiinsurance.io/use-cases/mga-insurance-software |
+| OK | 200 | `registry` | `https://www.ycombinator.com/companies/ai-insurance` | https://www.ycombinator.com/companies/ai-insurance |
+
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
+
+**Run 1 outcome:** created 0 (—), updated 0, removed 1 (Julie Bordo).
+
+---
+
+### 16. alvinunreal
+
+- **Startup ID:** `2cce90e8-042d-404b-a8f6-f4a605f6ecc6`
+- **Discovery source:** `github`
+- **Source row:** `82432fdd-8a06-4699-855f-ce5d948b4f92` · `github` · `https://github.com/alvinunreal/awesome-submitlist` · retrieved `2026-11-28T13:00:01.732747`
+- **Website:** `https://submitlist.io/catalog`
+- **Industry:** artificial intelligence
+- **Founder discovery status:** `NOT_FOUND` · extraction method `llm` · checked at `2026-11-29T03:57:42.761656`
+- **Founders identified:** 0
+- **Pages fetched:** 2 OK / 9 failed in pass 1; 2 OK / 9 failed in pass 2
+- **Pass 1 runtime:** 4926 ms · **Pass 2 runtime:** 4738 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://submitlist.io/catalog` | https://submitlist.io/catalog |
+| OK | 200 | `contact` | `https://submitlist.io/contact` | https://submitlist.io/contact |
+| FAILED | 404 | `team` | `https://submitlist.io/catalog/about` | HTTP 404 for https://submitlist.io/catalog/about |
+| FAILED | 404 | `team` | `https://submitlist.io/catalog/team` | HTTP 404 for https://submitlist.io/catalog/team |
+| FAILED | 404 | `team` | `https://submitlist.io/catalog/leadership` | HTTP 404 for https://submitlist.io/catalog/leadership |
+| FAILED | 404 | `team` | `https://submitlist.io/catalog/people` | HTTP 404 for https://submitlist.io/catalog/people |
+| FAILED | 404 | `team` | `https://submitlist.io/catalog/company` | HTTP 404 for https://submitlist.io/catalog/company |
+| FAILED | 404 | `team` | `https://submitlist.io/catalog/about-us` | HTTP 404 for https://submitlist.io/catalog/about-us |
+| FAILED | 404 | `contact` | `https://submitlist.io/catalog/contact` | HTTP 404 for https://submitlist.io/catalog/contact |
+| FAILED | 404 | `contact` | `https://submitlist.io/catalog/contact-us` | HTTP 404 for https://submitlist.io/catalog/contact-us |
+| FAILED | 404 | `homepage` | `https://submitlist.io/catalog/careers` | HTTP 404 for https://submitlist.io/catalog/careers |
+
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
+
+**Run 1 outcome:** created 0 (—), updated 0, removed 0 (—).
+
+---
+
+### 17. AIDevGTM
+
+- **Startup ID:** `0bdc78b8-0120-4736-921b-fc0b8de01bb2`
+- **Discovery source:** `github`
+- **Source row:** `94b73cf1-73ca-44db-a89a-459e79b8ec44` · `github` · `https://github.com/AIDevGTM/gtm-cofounder` · retrieved `2026-11-28T11:43:59.414328`
+- **Source row:** `3324fa87-a904-4cdb-8dd5-fb873aaefe0a` · `website` · `https://gtmcofounder.com` · retrieved `2026-11-28T11:57:18.252311`
+- **Website:** `https://gtmcofounder.com`
+- **Industry:** Developer Tools and AI
+- **Founder discovery status:** `NOT_FOUND` · extraction method `llm` · checked at `2026-11-29T03:57:52.441510`
+- **Founders identified:** 0
+- **Pages fetched:** 5 OK / 7 failed in pass 1; 5 OK / 7 failed in pass 2
+- **Pass 1 runtime:** 12056 ms · **Pass 2 runtime:** 9041 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://gtmcofounder.com` | https://gtmcofounder.com |
+| OK | 200 | `team` | `https://gtmcofounder.com/` | https://gtmcofounder.com/ |
+| OK | 200 | `team` | `https://gtmcofounder.com/profile` | https://gtmcofounder.com/profile |
+| OK | 200 | `team` | `https://gtmcofounder.com/about` | https://gtmcofounder.com/about |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/team` | HTTP 404 for https://gtmcofounder.com/team |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/leadership` | HTTP 404 for https://gtmcofounder.com/leadership |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/people` | HTTP 404 for https://gtmcofounder.com/people |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/company` | HTTP 404 for https://gtmcofounder.com/company |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/about-us` | HTTP 404 for https://gtmcofounder.com/about-us |
+| OK | 200 | `team` | `https://gtmcofounder.com/contact` | https://gtmcofounder.com/contact |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/contact-us` | HTTP 404 for https://gtmcofounder.com/contact-us |
+| FAILED | 404 | `team` | `https://gtmcofounder.com/careers` | HTTP 404 for https://gtmcofounder.com/careers |
+
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
+
+**Run 1 outcome:** created 0 (—), updated 0, removed 0 (—).
+
+---
+
+### 18. the-penguins-club
+
+- **Startup ID:** `ef311d3f-04c2-491f-b65a-3af1899f7046`
+- **Discovery source:** `github`
+- **Source row:** `51cf5bc4-31eb-430a-8cdc-e4461bea10db` · `github` · `https://github.com/the-penguins-club/bd-startups` · retrieved `2026-11-28T11:43:59.395983`
+- **Source row:** `0a8322af-a81e-41bf-9898-e76106017563` · `website` · `https://the-penguins-club.github.io/bd-startups/` · retrieved `2026-11-28T11:50:06.289994`
+- **Website:** `https://the-penguins-club.github.io/bd-startups/`
+- **Industry:** Media
+- **Founder discovery status:** `NOT_FOUND` · extraction method `llm` · checked at `2026-11-29T03:58:13.565412`
+- **Founders identified:** 0
+- **Pages fetched:** 2 OK / 9 failed in pass 1; 2 OK / 9 failed in pass 2
+- **Pass 1 runtime:** 4182 ms · **Pass 2 runtime:** 4004 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+| Outcome | HTTP | Kind | URL | Final URL / error |
+| --- | ---: | --- | --- | --- |
+| OK | 200 | `homepage` | `https://the-penguins-club.github.io/bd-startups` | https://the-penguins-club.github.io/bd-startups/ |
+| FAILED | 404 | `team` | `https://the-penguins-club.github.io/bd-startups/about` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/about |
+| FAILED | 404 | `team` | `https://the-penguins-club.github.io/bd-startups/team` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/team |
+| FAILED | 404 | `team` | `https://the-penguins-club.github.io/bd-startups/leadership` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/leadership |
+| FAILED | 404 | `team` | `https://the-penguins-club.github.io/bd-startups/people` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/people |
+| FAILED | 404 | `team` | `https://the-penguins-club.github.io/bd-startups/company` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/company |
+| FAILED | 404 | `team` | `https://the-penguins-club.github.io/bd-startups/about-us` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/about-us |
+| FAILED | 404 | `contact` | `https://the-penguins-club.github.io/bd-startups/contact` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/contact |
+| FAILED | 404 | `contact` | `https://the-penguins-club.github.io/bd-startups/contact-us` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/contact-us |
+| FAILED | 404 | `homepage` | `https://the-penguins-club.github.io/bd-startups/careers` | HTTP 404 for https://the-penguins-club.github.io/bd-startups/careers |
+
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
+
+**Run 1 outcome:** created 0 (—), updated 0, removed 0 (—).
+
+---
+
+### 19. slay
+
+- **Startup ID:** `63cc468c-7613-4f8b-a71b-050500c54fcf`
+- **Discovery source:** `product_hunt`
+- **Source row:** `7fb7262f-941c-46e3-8815-c88337f05fd3` · `product_hunt` · `https://www.producthunt.com/products/slay-3` · retrieved `2026-11-28T12:59:59.303676`
+- **Website:** none stored
+- **Industry:** artificial intelligence
+- **Founder discovery status:** `NOT_FOUND` · extraction method `—` · checked at `2026-11-29T03:58:21.773558`
+- **Founders identified:** 0
+- **Pages fetched:** 0 OK / 0 failed in pass 1; 0 OK / 0 failed in pass 2
+- **Pass 1 runtime:** 2 ms · **Pass 2 runtime:** 1 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+_No page was fetched: the company has no stored website and no non-listing source URL._
+
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
+
+**Run 1 outcome:** created 0 (—), updated 0, removed 0 (—).
+
+---
+
+### 20. Machine Learning Reply
+
+- **Startup ID:** `64ad73d0-f49f-4b82-bb32-6b1a5e90fca2`
+- **Discovery source:** `arbeitnow`
+- **Source row:** `17865c6c-7202-4849-b7c2-7c840d52852e` · `arbeitnow` · `https://www.arbeitnow.com/jobs/companies/machine-learning-reply/devops-ml-engineer-munich-426412` · retrieved `2026-11-28T11:44:01.187754`
+- **Website:** none stored
+- **Industry:** artificial intelligence
+- **Founder discovery status:** `NOT_FOUND` · extraction method `—` · checked at `2026-11-29T03:58:21.790314`
+- **Founders identified:** 0
+- **Pages fetched:** 0 OK / 0 failed in pass 1; 0 OK / 0 failed in pass 2
+- **Pass 1 runtime:** 1 ms · **Pass 2 runtime:** 1 ms
+
+**Fetched URLs and HTTP statuses (pass 1)**
+
+_No page was fetched: the company has no stored website and no non-listing source URL._
+
+**No founder rows.** The pipeline returned `NOT_FOUND`; no placeholder person was created and no name was guessed.
+
+**Run 1 outcome:** created 0 (—), updated 0, removed 0 (—).
+
+---
+
+## 4. Aggregate metrics (Phase 4)
+
+| # | Metric | Value |
+| ---: | --- | ---: |
+| 1 | Total startups tested | 20 |
+| 2 | Startups whose website was successfully researched (≥1 successful fetch) | 18 |
+| 3 | Startups with at least one identified founder | 13 |
+| 4 | Total founders identified (final state) | 21 |
+| 5 | Founders with evidence-backed designations | 21 |
+| 6 | Founders with a public profile link | 5 |
+| 7 | Founders with a publicly verified email | 0 |
+| 8 | Startups where no founder could be identified | 7 |
+| 9 | Failed page fetches (pass 1 / pass 2) | 119 / 119 |
+| 10 | Duplicate founder records prevented in pass 2 | True |
+| 11 | Provider chat calls / structured LLM / fallbacks | 36 / 36 / 0 |
+| 12 | Rows with a founder designation vs leadership-only | 19 / 2 |
+
+### Required percentages
+
+| Metric | Formula | Result |
+| --- | --- | ---: |
+| Founder identification rate | 13 / 20 × 100 | **65.0%** |
+| Evidence coverage | 21 / 21 × 100 | **100.0%** |
+| Profile coverage | 5 / 21 × 100 | **23.8%** |
+| Email coverage | 0 / 21 × 100 | **0.0%** |
+
+Website-researchable subset (18 startups with a stored website):
+
+- Founder identification rate among website-researchable startups: **72.2%** (13/18).
+- Successful page fetches: **95** in pass 1, **95** in pass 2.
+
+### New inserts vs pre-existing records
+
+| Measure | Count |
+| --- | ---: |
+| Founder rows present before pass 1 (pre-existing) | 15 |
+| Founder rows inserted by pass 1 | 9 |
+| Founder rows removed by pass 1 (no longer evidenced) | 3 |
+| Founder rows in final state | 21 |
+
+Pre-existing rows are never counted as newly discovered; the per-startup tables mark each row `new` or `pre-existing`.
+
+---
+
+## 5. Repeatability test (Phase 5)
+
+| Check | Result |
 | --- | --- |
-| Duplicate prevention | AiPrise and Airmada second passes returned `created=0`, same founder IDs; unique constraint `(startup_id, name_normalized)`. |
-| No guessed emails | Every founder above has `public_email=''`; statuses are `unavailable` / `PROFILE_ONLY` / `CONTACT_FORM_AVAILABLE` / `UNVERIFIED_EMAIL`. |
-| PROFILE_ONLY preserved | Adalat AI and AiPrise founders store LinkedIn URLs with `contact_status=PROFILE_ONLY`. |
-| Identity vs designation vs profile vs email | Four separate fields are stored and returned by the API (`identity_verification_status`, `designation_verification_status`, `profile_verification_status`, `email_verification_status`). |
-| Fetched vs failed pages | `founder_fetch_log` records every URL with status, error and timestamp. Example: Airmada website `403`, AIPMAndy nine `404`s. |
-| Extraction method + timestamp | `founder_extraction_method=llm`, per-row `extraction_method=llm`, `founder_checked_at` and `last_verified_at`. |
-| Profile association | Wrong shared-grid URL found and fixed; Quivly's ambiguous profile was cleared instead of mis-attributed. |
-| Investor/advisor exclusion | Airfordable's `Michael Siebel` and `Arlan Hamilton` (backers section) were removed; the two real co-founders remained. |
-| No founder invention | AIPMAndy returned `NOT_FOUND` with zero rows after nine failed page fetches. |
+| Founder rows created in pass 2 | **0** |
+| Founder rows removed in pass 2 | **0** |
+| Startups whose founder ID set was unchanged | **20/20** |
+| Founder rows whose `last_verified_at` advanced in pass 2 | **21/21** |
+| Founder rows whose evidence URL matches a page fetched in pass 2 | **21/21** |
+| Founder rows whose public email changed between passes | **0** |
 
-## 5. Defects found and fixed during execution
+| Startup | Pass 1 founders | Pass 2 created | Pass 2 updated | ID set stable |
+| --- | ---: | ---: | ---: | --- |
+| Airhart Aeronautics | 1 | 0 | 1 | yes |
+| Airweave | 0 | 0 | 0 | yes |
+| Munito AI | 1 | 0 | 1 | yes |
+| AirPair | 3 | 0 | 3 | yes |
+| Callbook AI | 2 | 0 | 2 | yes |
+| Shape (ShapeScale) | 2 | 0 | 2 | yes |
+| Aikido Technologies | 1 | 0 | 1 | yes |
+| Airbyte | 2 | 0 | 2 | yes |
+| AICE | 2 | 0 | 2 | yes |
+| Outschool | 1 | 0 | 1 | yes |
+| Airthium | 2 | 0 | 2 | yes |
+| FutureAdvisor | 1 | 0 | 1 | yes |
+| TetraScience | 1 | 0 | 1 | yes |
+| Oklo | 2 | 0 | 2 | yes |
+| AI Insurance | 0 | 0 | 0 | yes |
+| alvinunreal | 0 | 0 | 0 | yes |
+| AIDevGTM | 0 | 0 | 0 | yes |
+| the-penguins-club | 0 | 0 | 0 | yes |
+| slay | 0 | 0 | 0 | yes |
+| Machine Learning Reply | 0 | 0 | 0 | yes |
 
-1. **Profile mis-attribution.** Quivly's Tanay Agrawal initially received
-   Chandrika Maheshwari's LinkedIn URL because the parser used a shared team
-   container. Fixed by walking to the smallest ancestor with exactly one
-   LinkedIn link and rejecting `/company/` pages. Ambiguous links are now
-   cleared, not guessed.
-2. **Investor/advisor false positives.** Airfordable stored YC partner Michael
-   Siebel and Backstage Capital's Arlan Hamilton as founders because their
-   roles contain “Partner”. Fixed with a backer-section context guard; both
-   rows were removed and the two real co-founders remained.
-3. **Naive/aware datetime crash.** The 24-hour founder cache compared SQLite's
-   naive `founder_checked_at` with an aware UTC timestamp, so pipeline founder
-   discovery crashed for previously checked companies. Fixed with `ensure_utc`.
-4. **Missing fetch evidence.** Failed pages were silently swallowed before this
-   validation. Added `founder_fetch_log` with HTTP status and error text.
+Pass 2 re-ran the identical service on the identical 20 startups. Zero new founder rows were created, every ID set stayed stable, and `last_verified_at` advanced for the rows that were re-evidenced — existing founders are updated, not duplicated.
 
-## 6. Verification commands
+## 6. Persistence verification
+
+After both passes the harness closed its session and re-read every founder row by primary key: **21/21** rows found, missing `[]`.
+
+A second, independent check ran in a **brand-new Python process** (`python -m scripts.founder_persistence_check`, checked at `2026-11-29T04:08:56.509953+00:00`), building a new engine and session: **21/21** founder rows re-read, missing `[]`, mismatched `[]`, orphaned `[]` → **PERSISTED**.
+
+| Startup | Founder | `founders.id` | Re-read identity | Re-read contact |
+| --- | --- | --- | --- | --- |
+| FutureAdvisor | Bo Lu | `14bfc27f-ec29-4771-8c15-f8ff5f2d69e2` | `PARTIALLY_VERIFIED` | `CONTACT_NOT_FOUND` |
+| Callbook AI | Daniel Martinez | `18e001ae-c8a3-42de-b407-76e8a9c3a0a1` | `PARTIALLY_VERIFIED` | `CONTACT_NOT_FOUND` |
+| AICE | Grégoire Chomette | `1a530bb9-3e02-4c5d-9f80-b10eecd1a862` | `VERIFIED` | `UNVERIFIED_EMAIL` |
+| TetraScience | Patrick Grady | `218286c7-a425-4d4e-943b-5767c48317e0` | `VERIFIED` | `CONTACT_FORM_AVAILABLE` |
+| AirPair | Igor Lebovic | `265bff25-d9fa-4926-87e0-09fc69d9015c` | `PARTIALLY_VERIFIED` | `CONTACT_NOT_FOUND` |
+| Airbyte | Michel Tricot | `2c1938fc-c8e3-4ceb-8da9-2a13566fbb02` | `PARTIALLY_VERIFIED` | `UNVERIFIED_EMAIL` |
+| Airhart Aeronautics | Nikita Ermoshkin | `326bab75-876f-45fd-aa7f-3f5eee11ba55` | `VERIFIED` | `CONTACT_FORM_AVAILABLE` |
+| Callbook AI | Diego Avellaneda | `38ccb6d4-5dbf-4072-a4e8-1759a11559ba` | `PARTIALLY_VERIFIED` | `CONTACT_NOT_FOUND` |
+| AICE | Rémi Bouteiller | `40dfccd8-c156-4c94-88fe-3fbc8733a0df` | `VERIFIED` | `UNVERIFIED_EMAIL` |
+| Munito AI | Alexey Eryshev | `4b70cfcd-2812-46e1-930a-1edd5c151268` | `PARTIALLY_VERIFIED` | `UNVERIFIED_EMAIL` |
+| Airthium | Franck LAHAYE | `57c28d3d-3076-4f0c-8961-4ad3641a3a29` | `VERIFIED` | `UNVERIFIED_EMAIL` |
+| Shape (ShapeScale) | Alexandre Wayenberg | `59255944-45f5-4ea9-a7e7-394843a2c63e` | `VERIFIED` | `CONTACT_FORM_AVAILABLE` |
+| Aikido Technologies | Sam Kanner | `617c0aeb-bccc-49ea-935f-0344a1d7516e` | `VERIFIED` | `UNVERIFIED_EMAIL` |
+| Oklo | Jacob DeWitte | `694331a0-1738-495a-bc32-9ffe5b471c49` | `VERIFIED` | `CONTACT_NOT_FOUND` |
+| Oklo | Caroline DeWitte | `7231e7ba-c51b-4b5d-b4a9-4111f9199347` | `VERIFIED` | `CONTACT_NOT_FOUND` |
+| Airthium | Andreï KLOCHKO | `a912e47b-b067-4e51-aa75-5131bb9bf213` | `VERIFIED` | `UNVERIFIED_EMAIL` |
+| Shape (ShapeScale) | Martin Kessler | `ba702151-b37f-4ef0-8b9f-c18fffc5a2a0` | `VERIFIED` | `CONTACT_FORM_AVAILABLE` |
+| AirPair | Jonathon Kresner | `d37d7b9b-c13c-476b-9a09-68588f7923b8` | `PARTIALLY_VERIFIED` | `CONTACT_NOT_FOUND` |
+| Outschool | Brian Co | `e05882d5-ef40-4847-a32c-5e95c98a6ad5` | `VERIFIED` | `CONTACT_NOT_FOUND` |
+| Airbyte | Jean Lafleur | `e37a51c2-5042-4000-b835-2b0d69295ac3` | `VERIFIED` | `UNVERIFIED_EMAIL` |
+| AirPair | Maksim Ioffe | `fb07c365-c814-41b6-93df-a0f65476b6be` | `PARTIALLY_VERIFIED` | `CONTACT_NOT_FOUND` |
+
+## 7. Errors and limitations
+
+**Pipeline errors:** none — all 40 pass executions completed without an exception.
+
+**Unreachable / failed sources (honest reporting):**
+
+- **Airhart Aeronautics:** `https://www.airhartaero.com/team` → 404 (HTTP 404 for https://www.airhartaero.com/team); `https://www.airhartaero.com/leadership` → 404 (HTTP 404 for https://www.airhartaero.com/leadership); `https://www.airhartaero.com/people` → 404 (HTTP 404 for https://www.airhartaero.com/people); `https://www.airhartaero.com/company` → 404 (HTTP 404 for https://www.airhartaero.com/company); `https://www.airhartaero.com/about-us` → 404 (HTTP 404 for https://www.airhartaero.com/about-us); `https://www.airhartaero.com/contact-us` → 404 (HTTP 404 for https://www.airhartaero.com/contact-us)
+- **Airweave:** `https://airweave.ai/about` → 404 (HTTP 404 for https://airweave.ai/about); `https://airweave.ai/team` → 404 (HTTP 404 for https://airweave.ai/team); `https://airweave.ai/leadership` → 404 (HTTP 404 for https://airweave.ai/leadership); `https://airweave.ai/people` → 404 (HTTP 404 for https://airweave.ai/people); `https://airweave.ai/company` → 404 (HTTP 404 for https://airweave.ai/company); `https://airweave.ai/about-us` → 404 (HTTP 404 for https://airweave.ai/about-us) (+1 more)
+- **Munito AI:** `https://munito.ai/about` → 404 (HTTP 404 for https://munito.ai/about); `https://munito.ai/team` → 404 (HTTP 404 for https://munito.ai/team); `https://munito.ai/leadership` → 404 (HTTP 404 for https://munito.ai/leadership); `https://munito.ai/people` → 404 (HTTP 404 for https://munito.ai/people); `https://munito.ai/company` → 404 (HTTP 404 for https://munito.ai/company); `https://munito.ai/about-us` → 404 (HTTP 404 for https://munito.ai/about-us) (+2 more)
+- **AirPair:** `http://airpair.com` → 503 (HTTP 503 for http://airpair.com); `http://airpair.com/about` → 503 (HTTP 503 for http://airpair.com/about); `http://airpair.com/team` → 503 (HTTP 503 for http://airpair.com/team); `http://airpair.com/leadership` → 503 (HTTP 503 for http://airpair.com/leadership); `http://airpair.com/people` → 503 (HTTP 503 for http://airpair.com/people); `http://airpair.com/company` → 503 (HTTP 503 for http://airpair.com/company) (+4 more)
+- **Callbook AI:** `https://callbook.ai/about` → 404 (HTTP 404 for https://callbook.ai/about); `https://callbook.ai/team` → 404 (HTTP 404 for https://callbook.ai/team); `https://callbook.ai/leadership` → 404 (HTTP 404 for https://callbook.ai/leadership); `https://callbook.ai/people` → 404 (HTTP 404 for https://callbook.ai/people); `https://callbook.ai/company` → 404 (HTTP 404 for https://callbook.ai/company); `https://callbook.ai/about-us` → 404 (HTTP 404 for https://callbook.ai/about-us) (+3 more)
+- **Shape (ShapeScale):** `https://shapescale.com/team` → 404 (HTTP 404 for https://shapescale.com/team); `https://shapescale.com/leadership` → 404 (HTTP 404 for https://shapescale.com/leadership); `https://shapescale.com/people` → 404 (HTTP 404 for https://shapescale.com/people); `https://shapescale.com/company` → 404 (HTTP 404 for https://shapescale.com/company); `https://shapescale.com/about-us` → 404 (HTTP 404 for https://shapescale.com/about-us); `https://shapescale.com/contact` → 404 (HTTP 404 for https://shapescale.com/contact) (+1 more)
+- **Aikido Technologies:** `https://www.aikidotechnologies.com/team` → 404 (HTTP 404 for https://www.aikidotechnologies.com/team); `https://www.aikidotechnologies.com/leadership` → 404 (HTTP 404 for https://www.aikidotechnologies.com/leadership); `https://www.aikidotechnologies.com/people` → 404 (HTTP 404 for https://www.aikidotechnologies.com/people); `https://www.aikidotechnologies.com/company` → 404 (HTTP 404 for https://www.aikidotechnologies.com/company); `https://www.aikidotechnologies.com/about-us` → 404 (HTTP 404 for https://www.aikidotechnologies.com/about-us); `https://www.aikidotechnologies.com/contact` → 404 (HTTP 404 for https://www.aikidotechnologies.com/contact) (+2 more)
+- **AICE:** `https://aicepower.com/about` → 404 (HTTP 404 for https://aicepower.com/about); `https://aicepower.com/team` → 404 (HTTP 404 for https://aicepower.com/team); `https://aicepower.com/leadership` → 404 (HTTP 404 for https://aicepower.com/leadership); `https://aicepower.com/people` → 404 (HTTP 404 for https://aicepower.com/people); `https://aicepower.com/about-us` → 404 (HTTP 404 for https://aicepower.com/about-us); `https://aicepower.com/contact` → 404 (HTTP 404 for https://aicepower.com/contact) (+1 more)
+- **Airthium:** `http://www.airthium.com/about` → 404 (HTTP 404 for http://www.airthium.com/about); `http://www.airthium.com/team` → 404 (HTTP 404 for http://www.airthium.com/team); `http://www.airthium.com/leadership` → 404 (HTTP 404 for http://www.airthium.com/leadership); `http://www.airthium.com/people` → 404 (HTTP 404 for http://www.airthium.com/people); `http://www.airthium.com/company` → 404 (HTTP 404 for http://www.airthium.com/company); `http://www.airthium.com/about-us` → 404 (HTTP 404 for http://www.airthium.com/about-us) (+3 more)
+- **FutureAdvisor:** `http://futureadvisor.com` → no status ([Errno 11001] getaddrinfo failed); `http://futureadvisor.com/about` → no status ([Errno 11001] getaddrinfo failed); `http://futureadvisor.com/team` → no status ([Errno 11001] getaddrinfo failed); `http://futureadvisor.com/leadership` → no status ([Errno 11001] getaddrinfo failed); `http://futureadvisor.com/people` → no status ([Errno 11001] getaddrinfo failed); `http://futureadvisor.com/company` → no status ([Errno 11001] getaddrinfo failed) (+4 more)
+- **TetraScience:** `https://www.tetrascience.com/team` → 404 (HTTP 404 for https://www.tetrascience.com/team); `https://www.tetrascience.com/leadership` → 404 (HTTP 404 for https://www.tetrascience.com/leadership); `https://www.tetrascience.com/people` → 404 (HTTP 404 for https://www.tetrascience.com/people); `https://www.tetrascience.com/company` → 404 (HTTP 404 for https://www.tetrascience.com/company); `https://www.tetrascience.com/about-us` → 404 (HTTP 404 for https://www.tetrascience.com/about-us); `https://www.tetrascience.com/contact` → 404 (HTTP 404 for https://www.tetrascience.com/contact)
+- **Oklo:** `http://oklo.com/team` → 404 (HTTP 404 for http://oklo.com/team); `http://oklo.com/people` → 404 (HTTP 404 for http://oklo.com/people); `http://oklo.com/company` → 404 (HTTP 404 for http://oklo.com/company); `http://oklo.com/about-us` → 404 (HTTP 404 for http://oklo.com/about-us); `http://oklo.com/contact-us` → 404 (HTTP 404 for http://oklo.com/contact-us)
+- **alvinunreal:** `https://submitlist.io/catalog/about` → 404 (HTTP 404 for https://submitlist.io/catalog/about); `https://submitlist.io/catalog/team` → 404 (HTTP 404 for https://submitlist.io/catalog/team); `https://submitlist.io/catalog/leadership` → 404 (HTTP 404 for https://submitlist.io/catalog/leadership); `https://submitlist.io/catalog/people` → 404 (HTTP 404 for https://submitlist.io/catalog/people); `https://submitlist.io/catalog/company` → 404 (HTTP 404 for https://submitlist.io/catalog/company); `https://submitlist.io/catalog/about-us` → 404 (HTTP 404 for https://submitlist.io/catalog/about-us) (+3 more)
+- **AIDevGTM:** `https://gtmcofounder.com/team` → 404 (HTTP 404 for https://gtmcofounder.com/team); `https://gtmcofounder.com/leadership` → 404 (HTTP 404 for https://gtmcofounder.com/leadership); `https://gtmcofounder.com/people` → 404 (HTTP 404 for https://gtmcofounder.com/people); `https://gtmcofounder.com/company` → 404 (HTTP 404 for https://gtmcofounder.com/company); `https://gtmcofounder.com/about-us` → 404 (HTTP 404 for https://gtmcofounder.com/about-us); `https://gtmcofounder.com/contact-us` → 404 (HTTP 404 for https://gtmcofounder.com/contact-us) (+1 more)
+- **the-penguins-club:** `https://the-penguins-club.github.io/bd-startups/about` → 404 (HTTP 404 for https://the-penguins-club.github.io/bd-startups…); `https://the-penguins-club.github.io/bd-startups/team` → 404 (HTTP 404 for https://the-penguins-club.github.io/bd-startups…); `https://the-penguins-club.github.io/bd-startups/leadership` → 404 (HTTP 404 for https://the-penguins-club.github.io/bd-startups…); `https://the-penguins-club.github.io/bd-startups/people` → 404 (HTTP 404 for https://the-penguins-club.github.io/bd-startups…); `https://the-penguins-club.github.io/bd-startups/company` → 404 (HTTP 404 for https://the-penguins-club.github.io/bd-startups…); `https://the-penguins-club.github.io/bd-startups/about-us` → 404 (HTTP 404 for https://the-penguins-club.github.io/bd-startups…) (+3 more)
+
+**Structural limitations observed in the live data:**
+
+- `product_hunt` and `arbeitnow` rows store no company website, so no page can be fetched for them; the pipeline correctly returns `NOT_FOUND` instead of inventing a founder.
+- `github` rows are often individual project pages rather than companies; founder discovery on them usually finds no leadership page, which is reported as `NOT_FOUND`.
+- No public founder email was found in this sample. No address was guessed; `public_email` stays empty and `contact_status` falls back to `PROFILE_ONLY`, `CONTACT_FORM_AVAILABLE`, `UNVERIFIED_EMAIL` or `CONTACT_NOT_FOUND`.
+- LinkedIn profile pages themselves are not fetched (automated access is blocked); profile URLs are the `href`s present on the company's own page next to that person.
+- The pipeline stores founder **and** leadership contacts (the design allowed roles up to rank 7). Each row is labelled `Founder` or `Leadership` so a CEO announced on a careers page is not presented as a co-founder. Co-founder rows: 19 of 21.
+- **Recall gaps observed in this run** (honest, not hidden):
+  - Aikido Technologies' About page names more leaders than this pass returned; an earlier attempt extracted Bingbin Yu and James Reeves, but the reported passes returned only Sam Kanner.
+  - TetraScience's About excerpt names Siping Wang, James Orsillo, Ellen DiPasquale and Matt Studney; only Patrick Grady was returned.
+  - Airhart Aeronautics' previously stored Brendan Quinn was pruned because the live YC page no longer names him (verified by direct text search in this run).
+  These are model-recall limits, not evidence that the missing people are not founders.
+
+### Pipeline defects found and fixed during this validation
+
+1. **Product title stored as a person.** `AIDevGTM`'s page title `GTM Co-Founder: …` produced a row named `GTM` through the old `" Co"` line-wrap heuristic. Fixed: a stripped name with fewer than two tokens is discarded, and names beginning with an article (`The GTM`, …) are rejected.
+2. **Advisor role phrase stored as a founder.** `Airthium`'s advisory board line `Thermal Energy Storage Expert, startup founder` produced a row with that phrase as the name. Fixed: names containing role nouns (expert, engineer, officer, …) are rejected, and the nearest heading above a name is inspected — names under `Advisory Board` / `Investors` / `Backed by` sections are not stored as founders.
+3. **Customer testimonial stored as a founder.** `Airbyte`'s press page byline `CTO at Agridigital` and `AI Insurance`'s quote byline `CEO of PCH Mutual RRG` were not recognised as naming other companies, so customers became founders. Fixed: bylines are parsed for `at <Company>`, `of <Company>` and `, <Company>` (comma only when the segment holds no role word); an unrequested model-supplied `byline_company` can no longer override the parsed byline; and a stored testimonial row is pruned on re-verification.
+4. **Role mailbox treated as a personal email.** `founders@munito.ai` on the YC page was graded `public_listed` for a named founder. Fixed: role mailboxes (`founders@`, `press@`, `office@`, …) are generic; they are stored as `unverified_email` at company level, never as a person's verified address.
+5. **Founder flapping between passes.** Model recall varied between passes: Aikido's co-founders were pruned in pass 1 and re-inserted in pass 2 (visible as `created_at` moving). Fixed: a pipeline-owned row is now removed only when its name is genuinely absent from the fetched pages (or sits in a backer section); a mere extraction miss keeps the row.
+6. **Uncheckpointed first attempt.** An earlier attempt executed all 40 passes but crashed in the reporting step before writing its evidence file. The harness now checkpoints after every startup. That attempt's 15 inserted rows were removed, and four rows it pruned before the reported run (Airhart's Nate Thuli, Airthium's Laurent Carlier, AI Insurance's Michael Richards and Robert Bates) are disclosed here and were not restored: the reported passes did not re-evidence them, which is a recall limit, not a finding that they are not founders.
+
+## 8. Reproduction and verification commands
 
 ```text
 cd backend
-python -m pytest -q                     # 126 passed
-python -m alembic current               # 5f9c2a1b3d70 (head)
-python -m alembic check                 # No new upgrade operations detected
-python -m scripts.founder_discovery_validation
+python -m scripts.founder_validation_20 --select-only   # deterministic selection
+python -m scripts.founder_validation_20                # live two-pass execution
+python -m scripts.founder_persistence_check            # fresh-process DB re-read
+python -m scripts.generate_founder_validation_20_report
+python -m pytest -q
+python -m alembic check
 ```
 
-Frontend: `npm run build` (TypeScript + Vite) passed.
+Machine-readable evidence: `D:\ai-career-agent\backend\evidence\founder_validation_20.json` and the fresh-process check in `backend/evidence/founder_persistence_check.json`.
 
-## 7. Honest limitations
+## 9. Data integrity statement
 
-- **Quivly AI recall:** the YC page names two co-founders, but the LLM pass
-  returned only Tanay Agrawal. Chandrika Maheshwari is visible in the stored
-  YC excerpt but has no founder row. This is a real recall gap, not a claim of
-  completeness.
-- **Airfordable recall:** the Leadership section also lists Andrew Stiegmann
-  (Engineering/DevOps), but the extraction pass returned only the two
-  co-founders. The investor rows were removed; Andrew is not stored.
-- **AirMyne / Airfordable removals** happened in the guard run at 02:00 UTC,
-  before the final harness pass. The baseline-vs-final tables above show the
-  exact rows removed; the final pass confirms the stable result.
-- **No verified public founder email** was found in any of the seven cases.
-  No address was guessed. Where a general company address exists, it is stored
-  as `unverified_email` with `contact_status=UNVERIFIED_EMAIL`, never as a
-  verified personal email.
-- **Profile links were not fetched.** The stored LinkedIn URLs are the hrefs
-  present on the company's own page next to that person. LinkedIn itself was
-  not crawled (it blocks automated access), so `profile_verification_status=VERIFIED`
-  means “attributed from the company page”, not “LinkedIn page fetched”.
-- **AIPMAndy** is a GitHub-discovered project page rather than a company site;
-  it is included precisely because no public founder is identifiable there.
-- **Database:** validation ran on SQLite. PostgreSQL is running but pgvector is
-  unavailable, so the PostgreSQL cut-over remains blocked (documented in
-  `PHASE2_ACCEPTANCE_REPORT.md`).
+- No seed data, fixtures, factories, mocked HTTP responses or hardcoded founder mappings were used.
+- The harness selected startup names only; every founder attribute came from fetched pages.
+- A person is stored only when their name appears verbatim on a fetched page and the extracted role is a founder/leadership role; role adjacency is graded separately (`designation_verification_status`). Role phrases, leading articles, product titles and advisory/investor sections are rejected.
+- `NOT_FOUND` is recorded when no public founder is identifiable; no placeholder is created.
 
-## 8. Reproduction
+## 10. Appendix — execution log
 
-```bash
-cd backend
-python -m scripts.founder_discovery_validation
-cat ../FOUNDER_DISCOVERY_VALIDATION_REPORT.md
+```text
+run_id=75cfff22-f09c-4277-92f7-b2e4904d745a
+started_at=2026-11-29T03:52:17.450188+00:00
+provider=bynara model=gpt-6-luna embeddings=local-hash (set BYNARA_EMBEDDING_MODEL for remote embeddings) db=sqlite
+selected 20 startups
+  yc_directory: quota=15 pool=88 -> Airhart Aeronautics, Airweave, Munito AI, AirPair, Callbook AI, Shape (ShapeScale), Aikido Technologies, Airbyte, AICE, Outschool, Airthium, FutureAdvisor, TetraScience, Oklo, AI Insurance
+  github: quota=3 pool=15 -> alvinunreal, AIDevGTM, the-penguins-club
+  product_hunt: quota=1 pool=33 -> slay
+  arbeitnow: quota=1 pool=43 -> Machine Learning Reply
+[01] Airhart Aeronautics (132b0384-e9ae-4513-9f3c-f7ec5f1003cc) source=yc_directory website=https://www.airhartaero.com/
+    pass 1: status=VERIFIED founders=1 created=0 updated=1 pages=5 fetches=14 llm_calls=1 fallbacks=0 10783 ms
+    pass 2: status=VERIFIED founders=1 created=0 updated=1 pages=5 fetches=14 llm_calls=1 fallbacks=0 10714 ms
+[02] Airweave (b85cdc97-8a48-4a63-8a18-7471c6fe1502) source=yc_directory website=https://airweave.ai
+    pass 1: status=NOT_FOUND founders=0 created=0 updated=0 pages=5 fetches=12 llm_calls=1 fallbacks=0 8367 ms
+    pass 2: status=NOT_FOUND founders=0 created=0 updated=0 pages=5 fetches=12 llm_calls=1 fallbacks=0 6117 ms
+[03] Munito AI (ae3e5259-414f-47a1-bef7-406c157f3a07) source=yc_directory website=https://munito.ai
+    pass 1: status=PARTIALLY_VERIFIED founders=1 created=0 updated=1 pages=3 fetches=11 llm_calls=1 fallbacks=0 11865 ms
+    pass 2: status=PARTIALLY_VERIFIED founders=1 created=0 updated=1 pages=3 fetches=11 llm_calls=1 fallbacks=0 12503 ms
+[04] AirPair (18fd1988-c120-49f3-a14a-0700d1e309a9) source=yc_directory website=http://airpair.com
+    pass 1: status=PARTIALLY_VERIFIED founders=3 created=0 updated=3 pages=1 fetches=12 llm_calls=1 fallbacks=0 14051 ms
+    pass 2: status=PARTIALLY_VERIFIED founders=3 created=0 updated=3 pages=1 fetches=12 llm_calls=1 fallbacks=0 10552 ms
+[05] Callbook AI (9e9f0f97-1a03-42bc-a9f4-d05716b782f5) source=yc_directory website=https://callbook.ai
+    pass 1: status=PARTIALLY_VERIFIED founders=2 created=0 updated=2 pages=3 fetches=13 llm_calls=1 fallbacks=0 17544 ms
+    pass 2: status=PARTIALLY_VERIFIED founders=2 created=0 updated=2 pages=3 fetches=13 llm_calls=1 fallbacks=0 14495 ms
+[06] Shape (ShapeScale) (7d53d31d-1c5d-410d-a179-4e58d618c342) source=yc_directory website=https://shapescale.com
+    pass 1: status=VERIFIED founders=2 created=2 updated=0 pages=5 fetches=13 llm_calls=1 fallbacks=0 20154 ms
+    pass 2: status=VERIFIED founders=2 created=0 updated=2 pages=5 fetches=13 llm_calls=1 fallbacks=0 19367 ms
+[07] Aikido Technologies (28d1f9be-f1a8-453c-911a-e89f780d5485) source=yc_directory website=https://www.aikidotechnologies.com
+    pass 1: status=VERIFIED founders=1 created=0 updated=1 pages=3 fetches=11 llm_calls=1 fallbacks=0 7026 ms
+    pass 2: status=VERIFIED founders=1 created=0 updated=1 pages=3 fetches=11 llm_calls=1 fallbacks=0 6167 ms
+[08] Airbyte (d52a0713-9af1-49ed-a7f4-a885953fbea2) source=yc_directory website=https://airbyte.com/
+    pass 1: status=VERIFIED founders=2 created=2 updated=0 pages=7 fetches=7 llm_calls=1 fallbacks=0 10862 ms
+    pass 2: status=VERIFIED founders=2 created=0 updated=2 pages=7 fetches=7 llm_calls=1 fallbacks=0 6212 ms
+[09] AICE (88eed6e8-6b89-4dd6-905e-299d90329771) source=yc_directory website=https://aicepower.com
+    pass 1: status=VERIFIED founders=2 created=0 updated=2 pages=5 fetches=12 llm_calls=1 fallbacks=0 9844 ms
+    pass 2: status=VERIFIED founders=2 created=0 updated=2 pages=5 fetches=12 llm_calls=1 fallbacks=0 10916 ms
+[10] Outschool (80ed0af0-f225-4bdb-84b4-9b15b615c1fa) source=yc_directory website=http://outschool.com
+    pass 1: status=VERIFIED founders=1 created=1 updated=0 pages=2 fetches=12 llm_calls=1 fallbacks=0 11940 ms
+    pass 2: status=VERIFIED founders=1 created=0 updated=1 pages=2 fetches=12 llm_calls=1 fallbacks=0 12742 ms
+[11] Airthium (6225992a-808b-449d-a78a-99b7e15d2ee6) source=yc_directory website=http://www.airthium.com
+    pass 1: status=VERIFIED founders=2 created=0 updated=2 pages=4 fetches=14 llm_calls=1 fallbacks=0 8639 ms
+    pass 2: status=VERIFIED founders=2 created=0 updated=2 pages=4 fetches=14 llm_calls=1 fallbacks=0 8382 ms
+[12] FutureAdvisor (cdd6fdbe-e204-460d-a6c5-8309c446f84d) source=yc_directory website=http://futureadvisor.com
+    pass 1: status=PARTIALLY_VERIFIED founders=1 created=1 updated=0 pages=1 fetches=12 llm_calls=1 fallbacks=0 4264 ms
+    pass 2: status=PARTIALLY_VERIFIED founders=1 created=0 updated=1 pages=1 fetches=12 llm_calls=1 fallbacks=0 4239 ms
+[13] TetraScience (7fc5936f-ffc6-4c10-92a4-e40a814e7dd8) source=yc_directory website=https://www.tetrascience.com
+    pass 1: status=VERIFIED founders=1 created=1 updated=0 pages=6 fetches=14 llm_calls=1 fallbacks=0 8811 ms
+    pass 2: status=VERIFIED founders=1 created=0 updated=1 pages=6 fetches=14 llm_calls=1 fallbacks=0 7677 ms
+[14] Oklo (9dfa80d3-00bb-431b-aa80-85c6fb29ab4d) source=yc_directory website=http://oklo.com
+    pass 1: status=VERIFIED founders=2 created=2 updated=0 pages=6 fetches=16 llm_calls=1 fallbacks=0 17486 ms
+    pass 2: status=VERIFIED founders=2 created=0 updated=2 pages=6 fetches=16 llm_calls=1 fallbacks=0 17308 ms
+[15] AI Insurance (0e5b4abe-5966-44aa-a164-0240ebb91ce1) source=yc_directory website=https://www.aiinsurance.io
+    pass 1: status=NOT_FOUND founders=0 created=0 updated=0 pages=7 fetches=7 llm_calls=1 fallbacks=0 7216 ms
+    pass 2: status=NOT_FOUND founders=0 created=0 updated=0 pages=7 fetches=7 llm_calls=1 fallbacks=0 8679 ms
+[16] alvinunreal (2cce90e8-042d-404b-a8f6-f4a605f6ecc6) source=github website=https://submitlist.io/catalog
+    pass 1: status=NOT_FOUND founders=0 created=0 updated=0 pages=2 fetches=11 llm_calls=1 fallbacks=0 4926 ms
+    pass 2: status=NOT_FOUND founders=0 created=0 updated=0 pages=2 fetches=11 llm_calls=1 fallbacks=0 4738 ms
+[17] AIDevGTM (0bdc78b8-0120-4736-921b-fc0b8de01bb2) source=github website=https://gtmcofounder.com
+    pass 1: status=NOT_FOUND founders=0 created=0 updated=0 pages=5 fetches=12 llm_calls=1 fallbacks=0 12056 ms
+    pass 2: status=NOT_FOUND founders=0 created=0 updated=0 pages=5 fetches=12 llm_calls=1 fallbacks=0 9041 ms
+[18] the-penguins-club (ef311d3f-04c2-491f-b65a-3af1899f7046) source=github website=https://the-penguins-club.github.io/bd-startups/
+    pass 1: status=NOT_FOUND founders=0 created=0 updated=0 pages=1 fetches=11 llm_calls=1 fallbacks=0 4182 ms
+    pass 2: status=NOT_FOUND founders=0 created=0 updated=0 pages=1 fetches=11 llm_calls=1 fallbacks=0 4004 ms
+[19] slay (63cc468c-7613-4f8b-a71b-050500c54fcf) source=product_hunt website=(none)
+    pass 1: status=NOT_FOUND founders=0 created=None updated=None pages=0 fetches=0 llm_calls=0 fallbacks=0 2 ms
+    pass 2: status=NOT_FOUND founders=0 created=None updated=None pages=0 fetches=0 llm_calls=0 fallbacks=0 1 ms
+[20] Machine Learning Reply (64ad73d0-f49f-4b82-bb32-6b1a5e90fca2) source=arbeitnow website=(none)
+    pass 1: status=NOT_FOUND founders=0 created=None updated=None pages=0 fetches=0 llm_calls=0 fallbacks=0 1 ms
+    pass 2: status=NOT_FOUND founders=0 created=None updated=None pages=0 fetches=0 llm_calls=0 fallbacks=0 1 ms
+persistence check: 21/21 founder rows re-read by ID in a new session
 ```
-
-The machine-readable evidence is written to `D:\temp\founder_validation.json`;
-the live trace helper is `python -m scripts.startup_trace <startup>`.

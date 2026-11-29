@@ -108,6 +108,55 @@ def _is_investor_or_advisor(text: str, name: str, designation: str) -> bool:
     return any(marker in window for marker in BACKER_CONTEXT_MARKERS)
 
 
+# Section headings that introduce advisors/investors rather than the team.
+BACKER_SECTION_RE = re.compile(
+    r"\b(advisory board|advisors?|advisers?|investors?|backed by|our backers|"
+    r"board of directors|our partners|portfolio companies)\b",
+    re.IGNORECASE,
+)
+TEAM_SECTION_RE = re.compile(
+    r"\b(leadership team|leadership|our team|meet the team|management team|"
+    r"active founders|co-?founders|our founders|founders|our people)\b",
+    re.IGNORECASE,
+)
+
+# Words that mark a *role phrase* rather than a person's name. Names containing
+# these are rejected: "Thermal Energy Storage Expert" is an advisor's bio line,
+# not a human being.
+ROLE_NAME_WORDS = {
+    "expert", "engineer", "officer", "manager", "director", "founder",
+    "cofounder", "president", "investor", "advisor", "adviser", "consultant",
+    "specialist", "scientist", "professor", "intern", "recruiter", "designer",
+    "developer", "analyst", "architect", "administrator", "coordinator",
+    "supervisor", "assistant", "associate", "executive", "ceo", "cto", "coo",
+    "cfo",
+}
+
+
+def _looks_like_role_phrase(name: str) -> bool:
+    words = {w.strip(".,'’").lower() for w in (name or "").split()}
+    return bool(words & ROLE_NAME_WORDS)
+
+
+def _in_backer_section(text: str, name: str, window: int = 1500) -> bool:
+    """True when the nearest section heading before ``name`` is a backer section.
+
+    Scans backwards from the name for the closest "advisors/investors/backed by"
+    heading and the closest "leadership/team" heading. If the backer heading is
+    closer, the person is part of an advisory/investor list — the page structure
+    that made an advisor look like a founder.
+    """
+    index = (text or "").lower().find((name or "").lower())
+    if index < 0:
+        return False
+    prefix = (text or "")[max(0, index - window) : index]
+    backer_pos = max((m.start() for m in BACKER_SECTION_RE.finditer(prefix)), default=None)
+    team_pos = max((m.start() for m in TEAM_SECTION_RE.finditer(prefix)), default=None)
+    if backer_pos is None:
+        return False
+    return team_pos is None or backer_pos > team_pos
+
+
 def rank_designation(designation: str) -> int:
     lowered = (designation or "").lower()
     for rank, pattern in ROLE_RANK:
@@ -128,6 +177,10 @@ def is_person_name(name: str) -> bool:
         return False
     words = cleaned.split()
     if not 2 <= len(words) <= 4:
+        return False
+    # A leading article means a sentence fragment ("The GTM Co-Founder helps…").
+    leading = words[0].strip(".,'’").lower()
+    if leading in {"the", "a", "an", "our", "your", "my", "their", "this", "that"}:
         return False
     blocked = {"founders", "founder", "team", "leadership", "family", "people", "board"}
     return not any(word.strip(".,").lower() in blocked for word in words)
@@ -252,11 +305,34 @@ def heuristic_people(text: str, emails: list[str]) -> list[dict]:
     return people[:12]
 
 
+ROLE_HINT_RE = re.compile(
+    r"\b(founder|co-?founder|ceo|cto|coo|cfo|president|owner|partner|engineer|"
+    r"director|manager|officer|head|lead|chief|chair|board)\b",
+    re.IGNORECASE,
+)
+
+
 def _attribution_company(designation: str) -> str:
-    """Trailing company on a testimonial byline, e.g. 'Cofounder · Upflex'."""
-    parts = re.split(r"\s*[·•]\s*|\s+\|\s+|\s+@\s+", designation or "")
+    """Trailing company on a testimonial byline.
+
+    Handles ``Cofounder · Upflex``, ``CTO | Acme``, ``CTO at Acme`` and
+    ``Co-founder, PF Invest``. A trailing comma segment is only treated as a
+    company when it contains no role word, so ``CEO, Co-founder`` is not
+    mistaken for a byline.
+    """
+    text = designation or ""
+    parts = re.split(r"\s*[·•]\s*|\s+\|\s+|\s+@\s+", text)
     if len(parts) >= 2 and parts[0].strip() and parts[-1].strip():
         return parts[-1].strip()[:120]
+    match = re.search(r"\bat\s+([A-Z][A-Za-z0-9&.'\- ]{1,60})\s*$", text)
+    if match:
+        return match.group(1).strip()[:120]
+    match = re.search(r"\bof\s+([A-Z][A-Za-z0-9&.'\- ]{1,60})\s*$", text)
+    if match:
+        return match.group(1).strip()[:120]
+    match = re.search(r",\s*([A-Z][A-Za-z0-9&.'\- ]{1,60})\s*$", text)
+    if match and not ROLE_HINT_RE.search(match.group(1)):
+        return match.group(1).strip()[:120]
     return ""
 
 
@@ -517,16 +593,27 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         designation = sanitize_external(str(person.get("designation") or ""), 200).strip()
         if not is_person_name(name) or len(name.split()) < 2:
             continue
+        if _looks_like_role_phrase(name):
+            logger.info("skipping %r: reads as a role phrase, not a person", name)
+            continue
         if name.endswith(" Co") and designation.lower().startswith("founder"):
             # A line wrapped inside "Co-founder" must not become part of the name.
             name = name[:-3].strip()
             designation = f"Co-{designation}"
+            if len(name.split()) < 2:
+                # "GTM Co-Founder" is a product title, not a person.
+                logger.info("skipping %r: stripped name is a single token", name)
+                continue
         if designation.lower().startswith(name.lower()):
             designation = designation[len(name):].strip(" ,-–—:")
         if not is_leadership_designation(designation):
             logger.info("skipping %s: designation %r is not a leadership role", name, designation)
             continue
-        byline = str(person.get("byline_company") or _attribution_company(designation)).strip()
+        # Prefer the deterministic byline parsed from the designation; an
+        # unrequested model-supplied `byline_company` must not override it.
+        byline = (
+            _attribution_company(designation) or str(person.get("byline_company") or "")
+        ).strip()
         if byline and not _mentions_startup(byline, company.name, domain_from_url(site)):
             logger.info("skipping %s: byline names another company (%r) — likely a testimonial", name, byline)
             continue
@@ -547,6 +634,12 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         if _is_investor_or_advisor(evidence["text"], name, designation):
             logger.info(
                 "skipping %s: %r sits in an investors/advisors section", name, designation
+            )
+            continue
+        if _in_backer_section(evidence["text"], name):
+            logger.info(
+                "skipping %s: nearest heading above the name is an advisors/investors section",
+                name,
             )
             continue
 
@@ -631,6 +724,22 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             )
         else:
             existing.email_verification_status = existing.email_verification_status or email_status
+            # Re-check a previously stored pipeline email: clear it if it is no
+            # longer on the evidence page, or if it is a role mailbox rather than
+            # a named person's address. User-verified emails are never touched.
+            if (
+                existing.public_email
+                and existing.email_verification_status == "public_listed"
+                and (existing.email_source or "").startswith("listed verbatim")
+            ):
+                page_emails = {e.lower() for e in _emails_from_html(evidence["html"])}
+                if (
+                    existing.public_email.lower() not in page_emails
+                    or not is_likely_personal_email(existing.public_email)
+                ):
+                    existing.public_email = ""
+                    existing.email_source = ""
+                    existing.email_verification_status = "unavailable"
             if contact_status == "UNVERIFIED_EMAIL" and general_email and not existing.unverified_email:
                 existing.unverified_email = general_email[:320]
         existing.research_notes = (
@@ -644,8 +753,12 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
 
     # Drop pipeline-owned rows that this pass could no longer evidence (stale or
     # testimonial contacts), so a company's founder list matches its evidence.
+    # A row is kept when its name still appears on a fetched page with a
+    # leadership context: model recall varies between passes, and pruning on
+    # mere omission made the same person flap in and out of the database.
     # User-confirmed emails are never pruned.
     kept_ids = {f.id for f in kept if f.id}
+    combined_lower = combined.lower()
     for stale in list(company.founders):
         if stale.id in kept_ids:
             continue
@@ -656,6 +769,26 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             and stale.email_verification_status != "user_verified"
         )
         if not (pipeline_owned or unverified_stale):
+            continue
+        stale_byline = _attribution_company(stale.designation)
+        still_evidenced = (
+            len(stale.name.split()) >= 2
+            and stale.name.lower() in combined_lower
+            and not _looks_like_role_phrase(stale.name)
+            and not _in_backer_section(combined, stale.name)
+            and not _is_investor_or_advisor(combined, stale.name, stale.designation)
+            and not (
+                stale_byline
+                and not _mentions_startup(stale_byline, company.name, domain_from_url(site))
+            )
+        )
+        if still_evidenced:
+            logger.info(
+                "keeping %s: the fetched pages still name this person, even though the "
+                "extractor omitted them in this pass",
+                stale.name,
+            )
+            kept.append(stale)
             continue
         try:
             company.founders.remove(stale)

@@ -255,3 +255,270 @@ def test_quote_on_homepage_is_not_a_founder(db, monkeypatch):
     db.commit()
 
     assert result["founders"] == 0
+
+
+def test_registry_navigation_does_not_hide_founders(db, monkeypatch):
+    """YC's 'For Investors' nav link must not make the founder list look like a backer section."""
+    company = _company(db, source_urls=[REGISTRY_URL])
+    yc_with_nav = (
+        "<html><body>"
+        "<nav>Companies Startup Directory Founder Directory For Investors Verify Founders "
+        "Hacker News</nav>"
+        "<h3>Active Founders</h3>"
+        "<p>Jane Doe</p><p>Founder/CEO</p>"
+        "<p>Jane Doe is the founder and CEO of Acme Test, a company building supply software "
+        "for industrial manufacturers across Europe.</p>"
+        "</body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: HOME_HTML, REGISTRY_URL: yc_with_nav})
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    rows = db.query(Founder).filter(Founder.startup_id == company.id).all()
+    assert [f.name for f in rows] == ["Jane Doe"]
+    assert result["status"] == "PARTIALLY_VERIFIED"
+
+
+def test_advisory_board_members_are_not_founders(db, monkeypatch):
+    """People under an 'Advisory Board' heading must not be stored as founders."""
+    company = _company(db)
+    page = (
+        "<html><body><h2>Leadership</h2>"
+        "<p>Jane Doe</p><p>CEO, Co-founder</p>"
+        "<p>Jane co-founded Acme to build supply software for industrial manufacturers.</p>"
+        "<h2>Advisory Board</h2>"
+        "<p>John Smith</p><p>CEO, Other Industries</p>"
+        "<p>John advises Acme on manufacturing partnerships.</p>"
+        "</body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/about": page})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    names = {f.name for f in db.query(Founder).filter(Founder.startup_id == company.id).all()}
+    assert names == {"Jane Doe"}
+
+
+def test_role_phrase_is_never_stored_as_a_person(db, monkeypatch):
+    """'Thermal Energy Storage Expert' is an advisor bio line, not a human name."""
+    company = _company(db)
+    page = (
+        "<html><body><h2>Advisory Board</h2>"
+        "<p>John O'Donnell</p><p>Founder, Rondo</p>"
+        "<p>Thermal Energy Storage Expert, startup founder</p>"
+        "</body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/about": page})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    names = {f.name for f in db.query(Founder).filter(Founder.startup_id == company.id).all()}
+    assert "Thermal Energy Storage Expert" not in names
+    assert names == set()
+
+
+def test_single_token_product_title_is_not_a_person(db, monkeypatch):
+    """'GTM Co-Founder' is a product title; stripping ' Co' must not create 'GTM'."""
+    company = _company(db)
+    page = (
+        "<html><body><h1>GTM Co-Founder: open-source GTM skills for dev tools</h1>"
+        "<p>The GTM Co-Founder helps developer-tool startups find their first customers.</p>"
+        "</body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: page})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    rows = db.query(Founder).filter(Founder.startup_id == company.id).all()
+    assert rows == [], [(f.name, f.designation) for f in rows]
+
+
+class _OmittingProvider(HeuristicProvider):
+    """An extractor that returns nobody, simulating a recall miss."""
+
+    def structured(self, system, user, fallback, temperature=0.2):  # noqa: ANN001, ARG002
+        from app.services.ai.provider import AIResult
+
+        return AIResult(
+            data={"people": [], "general_contact_email": "", "careers_url": ""},
+            mode="llm",
+            model="test-omitting",
+        )
+
+
+def test_existing_founder_is_kept_when_page_still_names_them(db, monkeypatch):
+    """A recall miss must not delete a person the page still evidences."""
+    company = _company(db)
+    pages = {company.website: HOME_HTML, f"{company.website}/team": TEAM_HTML}
+    _mock_http(monkeypatch, pages)
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+    founder_id = db.query(Founder).filter(Founder.startup_id == company.id).one().id
+
+    monkeypatch.setattr(founders_mod, "get_provider", lambda: _OmittingProvider())
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    rows = db.query(Founder).filter(Founder.startup_id == company.id).all()
+    assert [f.id for f in rows] == [founder_id]
+    assert result["created"] == 0
+
+
+def test_existing_founder_is_removed_when_evidence_disappears(db, monkeypatch):
+    """When the page no longer names the person, the pipeline-owned row goes."""
+    company = _company(db)
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/team": TEAM_HTML})
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+    assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 1
+
+    # The team page is gone and the homepage no longer mentions Jane Doe.
+    _mock_http(monkeypatch, {company.website: HOME_HTML})
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 0
+
+
+def test_testimonial_byline_with_at_is_not_a_founder(db, monkeypatch):
+    """'CTO at Agridigital' names another company, so it is a customer testimonial."""
+    company = _company(db)
+    press = (
+        "<html><body><h1>Customer stories</h1>"
+        "<p>Acme made it possible to release and fund our microservices independently.</p>"
+        "<p>Jins Kadwood</p><p>CTO at Agridigital</p>"
+        "<p>Jins leads engineering at Agridigital and has used Acme since 2024.</p>"
+        "</body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/press": press})
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert result["founders"] == 0
+
+
+def test_attribution_company_parse():
+    from app.services.founders import _attribution_company
+
+    assert _attribution_company("CTO at Agridigital") == "Agridigital"
+    assert _attribution_company("Co-founder, PF Invest") == "PF Invest"
+    assert _attribution_company("Cofounder · Upflex") == "Upflex"
+    assert _attribution_company("CEO, Co-founder") == ""
+    assert _attribution_company("Founder & Product; CTO") == ""
+
+
+def test_role_mailbox_is_not_a_personal_email():
+    from app.services.text import is_likely_personal_email
+
+    assert is_likely_personal_email("founders@munito.ai") is False
+    assert is_likely_personal_email("press@acme.com") is False
+    assert is_likely_personal_email("jane.doe@acme.com") is True
+
+
+def test_role_mailbox_beside_name_is_not_a_verified_personal_email(db, monkeypatch):
+    company = _company(db)
+    team = TEAM_HTML.replace(
+        "</body>", '<p><a href="mailto:founders@acme.test">founders@acme.test</a></p></body>'
+    )
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/team": team})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+    assert founder.public_email == ""
+    assert founder.email_verification_status != "public_listed"
+    assert founder.contact_status == "UNVERIFIED_EMAIL"
+    assert founder.unverified_email == "founders@acme.test"
+
+
+def test_testimonial_role_of_other_company_is_not_a_founder(db, monkeypatch):
+    """'CEO of PCH Mutual RRG' is a customer quote, not this startup's founder."""
+    company = _company(db)
+    page = HOME_HTML.replace(
+        "</body>",
+        "<blockquote>My first impression was that it is beautiful.</blockquote>"
+        "<p>Julie Bordo</p><p>CEO of PCH Mutual RRG</p>"
+        "<p>I have only glowing things to say about Acme and its team.</p></body>",
+    )
+    _mock_http(monkeypatch, {company.website: page})
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert result["founders"] == 0
+
+
+class _BylineClaimingProvider(HeuristicProvider):
+    """A model that wrongly claims the testimonial byline belongs to this company."""
+
+    def structured(self, system, user, fallback, temperature=0.2):  # noqa: ANN001, ARG002
+        from app.services.ai.provider import AIResult
+
+        return AIResult(
+            data={
+                "people": [
+                    {
+                        "name": "Julie Bordo",
+                        "designation": "CEO of PCH Mutual RRG",
+                        "byline_company": "Acme Test",
+                        "public_email": "",
+                        "profile_url": "",
+                    }
+                ],
+                "general_contact_email": "",
+                "careers_url": "",
+            },
+            mode="llm",
+            model="test-byline",
+        )
+
+
+def test_model_supplied_byline_cannot_override_the_designation(db, monkeypatch):
+    company = _company(db)
+    page = HOME_HTML.replace(
+        "</body>",
+        "<blockquote>My first impression was that it is beautiful.</blockquote>"
+        "<p>Julie Bordo</p><p>CEO of PCH Mutual RRG</p>"
+        "<p>I have only glowing things to say about Acme and its team.</p></body>",
+    )
+    _mock_http(monkeypatch, {company.website: page})
+    monkeypatch.setattr(founders_mod, "get_provider", lambda: _BylineClaimingProvider())
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert result["founders"] == 0
+
+
+def test_stored_testimonial_row_is_pruned_on_reverification(db, monkeypatch):
+    """A previously stored customer quote must not survive re-verification."""
+    company = _company(db)
+    db.add(
+        Founder(
+            startup_id=company.id,
+            name="Julie Bordo",
+            name_normalized="julie bordo",
+            company=company.name,
+            designation="CEO of PCH Mutual RRG",
+            verification_status="VERIFIED",
+            evidence_url=company.website,
+            research_notes=f"Evidence: {company.website} (company site).",
+        )
+    )
+    db.commit()
+
+    page = HOME_HTML.replace(
+        "</body>", "<p>Julie Bordo</p><p>CEO of PCH Mutual RRG</p></body>"
+    )
+    _mock_http(monkeypatch, {company.website: page})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 0

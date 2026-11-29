@@ -1,21 +1,23 @@
 ﻿# Development Status
 
-_Last updated: 2026-11-28 (verification pass)._
+_Last updated: 2026-11-29 (20-startup founder-discovery validation)._
 
 ## Summary
 
 The pipeline is implemented and was executed end to end today: real connectors
 fetched live data, the results were persisted, companies were researched,
 founders discovered, candidates matched, and a real Celery Beat + worker run
-performed scheduled discovery with live network access. The backend suite
-passes (126 tests) and the API serves the discovered data.
+performed scheduled discovery with live network access. A 20-startup,
+two-pass live founder-discovery validation also ran end to end (21 founder /
+leadership rows persisted, 0 duplicates on the second pass). The backend suite
+passes (141 tests) and the API serves the discovered data.
 
 | Area | Status |
 | --- | --- |
 | Backend API (74 documented routes) | âœ… running, health OK |
 | Database models (30 tables) | âœ… match the migrated schema |
 | Alembic migrations | âœ… head `5f9c2a1b3d70`; drift check reports 0 differences |
-| Backend tests | âœ… 126 passed |
+| Backend tests | âœ… 141 passed |
 | Frontend build | âœ… TypeScript + Vite (1668 modules) |
 | Live connector healthcheck | âœ… 16 sources, 0 failures, 1 skipped (Brave) |
 | Live discovery run | âœ… 604 s, 112 companies deduped, 249 jobs |
@@ -52,11 +54,45 @@ passes (126 tests) and the API serves the discovered data.
 7. **Added `scripts/repair_stuck_runs.py`** for runs left `running` by an
    interrupted process (two were closed).
 
+## What changed in the 20-startup founder-validation pass (2026-11-29)
+
+1. **Separated verification axes.** Founders now store identity, designation,
+   profile and email grades independently, plus the extraction method
+   (`llm`/`heuristic`) and a per-run page-fetch log with HTTP status, error and
+   timestamp. Migration `5f9c2a1b3d70`.
+2. **Removed false-positive founder sources.** Product titles (`GTM Co-Founder`),
+   role phrases (`Thermal Energy Storage Expert`), leading articles (`The GTM`),
+   advisors/investors under their own headings, and customer testimonials whose
+   byline names another company (`CTO at Agridigital`, `CEO of PCH Mutual RRG`)
+   are no longer stored. A model-supplied `byline_company` cannot override the
+   deterministic byline parser.
+3. **Stopped founder flapping.** A pipeline-owned row is pruned only when the
+   fetched pages no longer evidence it; a mere extraction miss (model recall
+   variance) keeps the row. This prevented the same person being deleted and
+   re-inserted between passes.
+4. **Fixed email provenance.** Role mailboxes (`founders@…`, `press@…`) are
+   generic: they are stored at company level as `unverified_email`, never as a
+   named person's verified address, and a stale pipeline email is cleared on
+   re-verification.
+5. **Added measured provider usage.** `ai_call_stats()` counts provider chat
+   requests, successes/failures, structured LLM vs fallback calls, and token
+   usage, so reports state real usage instead of estimates.
+6. **Added checkpointing and fresh-process verification.** The validation
+   harness writes evidence after every startup, and
+   `scripts/founder_persistence_check.py` re-reads every founder row in a new
+   process to prove persistence.
+
 ## Verified evidence
 
 ```
 $ python -m pytest -q
-126 passed in 21.73s
+141 passed in 24.93s
+
+$ python -m scripts.founder_validation_20
+run 75cfff22  completed  364 s  20 startups, 2 passes
+13 startups with founders, 21 rows, 9 new / 15 pre-existing / 3 pruned
+36 structured LLM calls, 0 fallbacks, 0 errors
+pass 2: 0 created, 0 removed, 20/20 ID sets stable
 
 $ python -m scripts.schema_drift
 schema matches models

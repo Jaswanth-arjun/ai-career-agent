@@ -1,7 +1,7 @@
 ﻿# TEST REPORT
 
 _Every result below comes from a command executed in this workspace on
-2026-11-28. Nothing here is inferred from reading code._
+2026-11-29. Nothing here is inferred from reading code._
 
 **Database note:** the live runs and API checks in this report ran against SQLite.
 PostgreSQL 18 is running and the `career` role/database were provisioned, but the
@@ -18,7 +18,7 @@ python -m pytest -q
 ```
 
 ```
-126 passed in 21.73s
+141 passed in 24.93s
 ```
 
 | Test file | What it proves |
@@ -36,6 +36,8 @@ python -m pytest -q
 | `test_isolation.py` | cross-user 404s, per-account settings and suppression, scoped deletion |
 | `test_dashboard.py` | real aggregates, daily opportunities, notifications |
 | `test_security.py` | prompt-injection neutralisation, token vault, OAuth state, headers |
+| `test_founder_discovery.py` | live-page founder grading, evidence excerpts, no-placeholder `NOT_FOUND`, duplicate prevention, email statuses, advisory/investor and testimonial exclusion, role-phrase/product-title rejection, keep-on-recall-miss and prune-on-evidence-loss |
+| `test_ai_provider_selection.py` | Bynara → OpenAI → heuristics selection, local-hash embeddings fallback, measured provider usage counters |
 
 ### New regression tests added in this pass
 

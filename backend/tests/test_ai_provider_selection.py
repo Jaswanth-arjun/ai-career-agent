@@ -56,3 +56,74 @@ def test_bynara_embedding_falls_back_to_hashing(monkeypatch):
     vectors, mode = fake.embed(["hello world"])
     assert mode == "heuristic"
     assert len(vectors) == 1 and len(vectors[0]) == settings.embedding_dim
+
+
+def test_provider_usage_counters_track_heuristic_fallbacks():
+    """Usage counters must reflect real calls, not assumptions."""
+    from app.services.ai.provider import (
+        HeuristicProvider,
+        ai_call_stats,
+        reset_ai_call_stats,
+    )
+
+    reset_ai_call_stats()
+    provider = HeuristicProvider()
+    provider.structured("s", "u", lambda: {"people": []})
+    provider.text("s", "u")
+    provider.embed(["x"])
+
+    stats = ai_call_stats()
+    assert stats["structured_fallback"] == 1
+    assert stats["text_fallback"] == 1
+    assert stats["embed_fallback"] == 1
+    assert stats["structured_llm"] == 0
+    assert stats["chat_attempts"] == 0
+
+    reset_ai_call_stats()
+    assert ai_call_stats()["structured_fallback"] == 0
+
+
+def test_chat_counter_increments_and_records_usage(monkeypatch):
+    """Every HTTP request to the provider is counted, including token usage."""
+    from app.services.ai import provider as provider_module
+
+    reset = provider_module.reset_ai_call_stats
+    reset()
+
+    class _Usage:
+        prompt_tokens = 11
+        completion_tokens = 7
+
+    class _Message:
+        content = '{"people": []}'
+
+    class _Choice:
+        message = _Message()
+
+    class _Response:
+        choices = [_Choice()]
+        usage = _Usage()
+
+    class _Completions:
+        def create(self, **kwargs):  # noqa: ANN003
+            return _Response()
+
+    class _Chat:
+        completions = _Completions()
+
+    fake = provider_module.LLMProvider.__new__(provider_module.LLMProvider)
+    fake.model = "test-model"
+    fake.name = "bynara"
+    fake._client = type("C", (), {"chat": _Chat()})()
+
+    result = fake.structured("system", "user", lambda: {})
+    assert result.mode == "llm"
+
+    stats = provider_module.ai_call_stats()
+    assert stats["chat_attempts"] == 1
+    assert stats["chat_successes"] == 1
+    assert stats["chat_failures"] == 0
+    assert stats["structured_llm"] == 1
+    assert stats["prompt_tokens"] == 11
+    assert stats["completion_tokens"] == 7
+    reset()

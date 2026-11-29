@@ -296,6 +296,11 @@ def is_likely_personal_email(email: str) -> bool:
         "info", "hello", "contact", "support", "sales", "admin", "team", "careers",
         "jobs", "hr", "press", "privacy", "legal", "noreply", "no-reply", "billing",
         "help", "feedback", "security", "abuse", "webmaster", "postmaster",
+        # Role mailboxes: reachable, but not a named person's address.
+        "founder", "founders", "office", "enquiries", "inquiries", "partners",
+        "media", "marketing", "accounts", "finance", "recruiting", "talent",
+        "engineering", "developers", "opensource", "community", "newsletter",
+        "events", "apply", "general", "mail", "email", "inbox", "hi", "ask",
     }
     local = (email or "").split("@")[0].lower()
     return local not in generic and not local.startswith(("noreply", "no-reply", "donotreply"))

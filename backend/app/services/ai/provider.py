@@ -37,6 +37,34 @@ class AIResult:
         return self.mode == "llm"
 
 
+# Process-local provider usage counters. They let operators (and the live
+# validation harnesses) report how many calls actually reached the provider and
+# how often the deterministic fallback was used, instead of guessing.
+_ai_stats: dict[str, int] = {
+    "chat_attempts": 0,
+    "chat_successes": 0,
+    "chat_failures": 0,
+    "structured_llm": 0,
+    "structured_fallback": 0,
+    "text_llm": 0,
+    "text_fallback": 0,
+    "embed_calls": 0,
+    "embed_fallback": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+}
+
+
+def ai_call_stats() -> dict[str, int]:
+    """Snapshot of provider usage since process start (or last reset)."""
+    return dict(_ai_stats)
+
+
+def reset_ai_call_stats() -> None:
+    for key in _ai_stats:
+        _ai_stats[key] = 0
+
+
 class BaseProvider:
     name = "base"
 
@@ -60,12 +88,15 @@ class HeuristicProvider(BaseProvider):
     name = "heuristic"
 
     def structured(self, system, user, fallback, temperature=0.2) -> AIResult:  # noqa: ARG002
+        _ai_stats["structured_fallback"] += 1
         return AIResult(data=fallback(), mode="heuristic", model="heuristic-rules-v1")
 
     def text(self, system, user, temperature=0.6) -> tuple[str, str, str]:  # noqa: ARG002
+        _ai_stats["text_fallback"] += 1
         return "", "heuristic", "heuristic-rules-v1"
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        _ai_stats["embed_fallback"] += 1
         return [hashing_embedding(t) for t in texts], "heuristic"
 
 
@@ -103,7 +134,18 @@ class LLMProvider(BaseProvider):
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        return self._client.chat.completions.create(**kwargs)
+        _ai_stats["chat_attempts"] += 1
+        try:
+            resp = self._client.chat.completions.create(**kwargs)
+        except Exception:
+            _ai_stats["chat_failures"] += 1
+            raise
+        _ai_stats["chat_successes"] += 1
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            _ai_stats["prompt_tokens"] += int(getattr(usage, "prompt_tokens", 0) or 0)
+            _ai_stats["completion_tokens"] += int(getattr(usage, "completion_tokens", 0) or 0)
+        return resp
 
     def structured(self, system, user, fallback, temperature=0.2) -> AIResult:
         try:
@@ -120,10 +162,13 @@ class LLMProvider(BaseProvider):
             content = resp.choices[0].message.content or ""
             data = parse_json_loose(content)
             if not data:
+                _ai_stats["structured_fallback"] += 1
                 return self._fallback_result(fallback, "model returned no parseable JSON")
+            _ai_stats["structured_llm"] += 1
             return AIResult(data=data, mode="llm", model=self.model)
         except Exception as exc:
             logger.warning("LLM structured call failed, using heuristics: %s", exc)
+            _ai_stats["structured_fallback"] += 1
             return self._fallback_result(fallback, str(exc)[:400])
 
     def text(self, system, user, temperature=0.6) -> tuple[str, str, str]:
@@ -131,10 +176,13 @@ class LLMProvider(BaseProvider):
             resp = self._chat(system, user, temperature, json_mode=False)
             content = (resp.choices[0].message.content or "").strip()
             if content:
+                _ai_stats["text_llm"] += 1
                 return content, "llm", self.model
+            _ai_stats["text_fallback"] += 1
             return "", "heuristic", "heuristic-rules-v1"
         except Exception as exc:
             logger.warning("LLM text call failed: %s", exc)
+            _ai_stats["text_fallback"] += 1
             return "", "heuristic", "heuristic-rules-v1"
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
@@ -148,6 +196,7 @@ class LLMProvider(BaseProvider):
                     settings.ai_embeddings_mode,
                 )
                 _embedding_warning_emitted = True
+            _ai_stats["embed_fallback"] += 1
             return [hashing_embedding(t) for t in texts], "heuristic"
         try:
             out: list[list[float]] = []
@@ -155,10 +204,12 @@ class LLMProvider(BaseProvider):
             for i in range(0, len(texts), batch):
                 chunk = [t[:8000] if t else " " for t in texts[i : i + batch]]
                 resp = self._client.embeddings.create(model=settings.ai_embedding_model, input=chunk)
+                _ai_stats["embed_calls"] += 1
                 out.extend([list(d.embedding) for d in resp.data])
             return out, "llm"
         except Exception as exc:
             logger.warning("Embedding call failed, using local hashing embeddings: %s", exc)
+            _ai_stats["embed_fallback"] += 1
             return [hashing_embedding(t) for t in texts], "heuristic"
 
 
