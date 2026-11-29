@@ -1,0 +1,16 @@
+{$APP_DOMAIN:localhost} {
+    encode zstd gzip
+
+    handle /api/* {
+        reverse_proxy backend:8000 {
+            transport http {
+                read_timeout 180s
+            }
+        }
+    }
+
+    handle {
+        reverse_proxy frontend:80
+    }
+}
+

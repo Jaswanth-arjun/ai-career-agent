@@ -10,9 +10,11 @@ TEST_DB = pathlib.Path(tempfile.gettempdir()) / f"aca_test_{uuid.uuid4().hex}.db
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
 os.environ["ENVIRONMENT"] = "test"
+os.environ["DEBUG"] = "false"
 os.environ["SECRET_KEY"] = "test-secret-key-for-ai-career-agent"
 os.environ["ENABLE_LIVE_DISCOVERY"] = "false"
 os.environ["GMAIL_SIMULATION"] = "true"
+os.environ["GMAIL_SEND_SCOPE"] = "https://www.googleapis.com/auth/gmail.compose"
 os.environ["RATE_LIMIT_API_PER_MINUTE"] = "100000"
 os.environ["RATE_LIMIT_AUTH_PER_MINUTE"] = "1000"
 os.environ["OPENAI_API_KEY"] = ""

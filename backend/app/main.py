@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
 from app.core.config import settings
-from app.core.rate_limit import check_rate_limit
+from app.core.rate_limit import check_rate_limit, ping_redis
 from app.db.session import init_db
 
 logging.basicConfig(
@@ -25,7 +25,9 @@ logger = logging.getLogger("app")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.enforce_production_requirements()
-    init_db()
+    # In production, Alembic owns schema migrations (see docker-entrypoint.sh).
+    if not settings.is_production:
+        init_db()
     try:
         from app.db.session import session_scope
         from app.services.integrations_bootstrap import seed_integration_status
@@ -51,9 +53,9 @@ app = FastAPI(
         "All external data is treated as untrusted; nothing is scraped from LinkedIn."
     ),
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url=None if settings.is_production else "/api/docs",
+    redoc_url=None if settings.is_production else "/api/redoc",
+    openapi_url=None if settings.is_production else "/api/openapi.json",
 )
 
 app.add_middleware(
@@ -121,12 +123,14 @@ async def validation_handler(request: Request, exc: RequestValidationError):
 
 @app.get("/", include_in_schema=False)
 def root():
-    return {
+    payload = {
         "name": settings.app_name,
         "version": "1.0.0",
-        "docs": "/api/docs",
         "health": "/api/health",
     }
+    if not settings.is_production:
+        payload["docs"] = "/api/docs"
+    return payload
 
 
 @app.get("/api/health", tags=["system"])
@@ -141,14 +145,19 @@ def health():
             conn.execute(text("SELECT 1"))
     except Exception:
         db_ok = False
-    return {
-        "status": "ok" if db_ok else "degraded",
+    redis_ok = ping_redis() if settings.is_production else True
+    healthy = db_ok and redis_ok
+    payload = {
+        "status": "ok" if healthy else "degraded",
         "database": "ok" if db_ok else "unavailable",
         "database_kind": "postgresql" if settings.is_postgres else "sqlite",
         "ai_mode": "llm" if settings.llm_configured else "heuristic",
         "live_discovery": settings.enable_live_discovery,
         "environment": settings.environment,
     }
+    if settings.is_production:
+        payload["redis"] = "ok" if redis_ok else "unavailable"
+    return payload
 
 
 app.include_router(api_router, prefix=settings.api_prefix)

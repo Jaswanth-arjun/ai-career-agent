@@ -51,6 +51,7 @@ class Settings(BaseSettings):
 
     # ---------- Security ----------
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    trusted_proxies: str = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     rate_limit_auth_per_minute: int = 10
     rate_limit_api_per_minute: int = 240
     max_upload_mb: int = 10
@@ -83,7 +84,8 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     gmail_redirect_uri: str = "http://localhost:8000/api/gmail/callback"
-    gmail_send_scope: str = "https://www.googleapis.com/auth/gmail.send"
+    # gmail.compose permits both creating Gmail drafts and sending messages.
+    gmail_send_scope: str = "https://www.googleapis.com/auth/gmail.compose"
     gmail_read_scope: str = "https://www.googleapis.com/auth/gmail.readonly"
     # Local-only: records sends without contacting Google. Disabled by default and
     # every simulated send is tagged so it can never be mistaken for a real one.

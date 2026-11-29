@@ -191,3 +191,81 @@ def test_unhandled_validation_error_shape(client):
     body = resp.json()
     assert body["detail"] == "Validation failed"
     assert isinstance(body["errors"], list)
+
+
+def test_extract_client_ip_ignores_untrusted_forwarded_for():
+    from types import SimpleNamespace
+
+    from app.core.rate_limit import extract_client_ip
+
+    untrusted_req = SimpleNamespace(
+        client=SimpleNamespace(host="203.0.113.5"),
+        headers={"x-forwarded-for": "1.2.3.4"},
+    )
+    assert extract_client_ip(untrusted_req) == "203.0.113.5"
+
+    proxied_req = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.5"),
+        headers={"x-forwarded-for": "9.9.9.9, 198.51.100.7, 172.18.0.2"},
+    )
+    assert extract_client_ip(proxied_req) == "198.51.100.7"
+
+
+def test_gmail_oauth_requests_compose_scope_for_drafts_and_sending():
+    from urllib.parse import parse_qs, urlparse
+
+    from app.core.config import Settings
+    from app.services.gmail import build_connect_url
+
+    assert Settings(_env_file=None).gmail_send_scope == "https://www.googleapis.com/auth/gmail.compose"
+    parsed = urlparse(build_connect_url("state-token"))
+    scopes = parse_qs(parsed.query)["scope"][0].split()
+    assert "https://www.googleapis.com/auth/gmail.compose" in scopes
+    assert "https://www.googleapis.com/auth/gmail.readonly" in scopes
+
+
+def test_production_mode_hides_docs_and_reports_redis_in_health(client, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr("app.main.ping_redis", lambda: False)
+
+    root = client.get("/").json()
+    assert "docs" not in root
+
+    health = client.get("/api/health").json()
+    assert health["redis"] == "unavailable"
+    assert health["status"] == "degraded"
+
+    monkeypatch.setattr("app.main.ping_redis", lambda: True)
+    healthy = client.get("/api/health").json()
+    assert healthy["redis"] == "ok"
+    assert healthy["status"] == "ok"
+
+
+def test_production_lifespan_skips_init_db_and_disables_docs(monkeypatch):
+    import asyncio
+    from app import main as app_main
+    from app.core.config import settings
+
+    called = False
+
+    def _fail_if_called():
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "database_url", "postgresql+psycopg://u:p@db:5432/app")
+    monkeypatch.setattr(settings, "redis_url", "redis://redis:6379/0")
+    monkeypatch.setattr(settings, "secret_key", "s" * 48)
+    monkeypatch.setattr(settings, "cookie_secure", True)
+    monkeypatch.setattr(settings, "debug", False)
+    monkeypatch.setattr(app_main, "init_db", _fail_if_called)
+    monkeypatch.setattr("app.services.integrations_bootstrap.seed_integration_status", lambda db: None)
+
+    async def _run():
+        async with app_main.lifespan(app_main.app):
+            pass
+
+    asyncio.run(_run())
+    assert called is False

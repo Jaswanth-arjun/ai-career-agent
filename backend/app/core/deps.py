@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.core.rate_limit import extract_client_ip
 from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.models import User
@@ -70,6 +71,5 @@ def pagination(page: int = 1, page_size: int = 20) -> Pagination:
 
 
 def client_meta(request: Request) -> dict[str, str]:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "")
-    return {"ip": ip, "user_agent": request.headers.get("user-agent", "")[:300]}
+    ip = extract_client_ip(request)
+    return {"ip": "" if ip == "unknown" else ip, "user_agent": request.headers.get("user-agent", "")[:300]}
