@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Founder, FounderContact, StartupCompany
+from app.core.timeutils import ensure_utc
 from app.services.ai.guard import sanitize_external
 from app.services.ai.prompts import FOUNDER_SCHEMA, FOUNDER_SYSTEM, founder_prompt
 from app.services.ai.provider import get_provider
@@ -73,6 +74,38 @@ NON_NAME_PHRASES = {
     "meet our founders", "our founders", "our team", "the team", "leadership",
     "company launches", "meet the team", "our people",
 }
+
+# Roles that are commonly investors/advisors rather than company founders.
+NON_FOUNDER_ROLE_RE = re.compile(
+    r"\b(partner|investor|advisor|adviser|board|mentor|backer)\b", re.IGNORECASE
+)
+BACKER_CONTEXT_MARKERS = (
+    "backed by",
+    "our investors",
+    "investors",
+    "advisors",
+    "advisers",
+    "board of directors",
+    "our partners",
+    "supporters",
+    "portfolio",
+    "our backers",
+)
+
+
+def _is_investor_or_advisor(text: str, name: str, designation: str) -> bool:
+    """True when a partner/advisor role sits in a backers/investors section.
+
+    A real founder can be a "partner" of their own company, so the role alone is
+    not enough: the surrounding page text must also describe backers.
+    """
+    if not NON_FOUNDER_ROLE_RE.search(designation or ""):
+        return False
+    index = (text or "").lower().find((name or "").lower())
+    if index < 0:
+        return False
+    window = (text or "")[max(0, index - 350) : index].lower()
+    return any(marker in window for marker in BACKER_CONTEXT_MARKERS)
 
 
 def rank_designation(designation: str) -> int:
@@ -263,7 +296,12 @@ def _role_is_adjacent(text: str, name: str, designation: str, window: int = 260)
 
 
 def _profile_url_from_html(raw_html: str, name: str) -> str:
-    """A LinkedIn URL only when it sits next to the person's name."""
+    """A LinkedIn URL only when it is unambiguously this person's.
+
+    Walks up from each LinkedIn anchor to the smallest ancestor that contains
+    the person's name. If that ancestor holds more than one LinkedIn link (a
+    shared team grid), the association is ambiguous and no URL is returned.
+    """
     if not raw_html or not name:
         return ""
     try:
@@ -272,14 +310,25 @@ def _profile_url_from_html(raw_html: str, name: str) -> str:
         return ""
     for anchor in soup.find_all("a", href=True):
         href = anchor["href"]
-        if "linkedin.com" not in href.lower():
+        if "linkedin.com" not in href.lower() or "/in/" not in href.lower():
+            # A company page (/company/) is not a founder's personal profile.
             continue
-        context = anchor.get_text(" ", strip=True)
-        parent = anchor.find_parent(["li", "div", "article", "section"])
-        if parent is not None:
-            context = f"{context} {parent.get_text(' ', strip=True)}"
-        if name.lower() in context.lower():
-            return href.split("?")[0][:800]
+        node = anchor
+        for _ in range(6):
+            node = node.parent
+            if node is None or getattr(node, "name", None) in {"body", "html", "[document]"}:
+                break
+            text = node.get_text(" ", strip=True)
+            if name.lower() not in text.lower():
+                continue
+            links = [
+                a for a in node.find_all("a", href=True) if "linkedin.com" in a["href"].lower()
+            ]
+            if len(links) == 1:
+                return href.split("?")[0][:800]
+            # The smallest container with the name also holds other people's
+            # profile links, so this anchor cannot be attributed safely.
+            break
     return ""
 
 
@@ -298,11 +347,8 @@ def _grade(role_rank: int, page_is_company: bool) -> str:
 
 def discover_founders(db: Session, company: StartupCompany, force: bool = False) -> dict:
     now = datetime.now(timezone.utc)
-    if (
-        not force
-        and company.founder_checked_at
-        and now - company.founder_checked_at < timedelta(hours=24)
-    ):
+    checked_at = ensure_utc(company.founder_checked_at)
+    if not force and checked_at and now - checked_at < timedelta(hours=24):
         return {
             "ok": True,
             "cached": True,
@@ -324,6 +370,7 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
 
     pages: list[dict] = []
     seen: set[str] = set()
+    fetch_log: list[dict] = []
     home_html = ""
     home_url = site
 
@@ -345,44 +392,86 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             }
         )
 
-    if home_url:
+    def _fetch(url: str, kind: str) -> tuple[str, str] | None:
+        """Fetch one page, recording success/failure with the HTTP status."""
         try:
-            home_html, home_final = http_get_text(home_url)
+            raw_html, final_url, status = http_get_text(url, with_status=True)
+            fetch_log.append(
+                {
+                    "url": url[:1000],
+                    "final_url": str(final_url)[:1000],
+                    "status": status,
+                    "ok": True,
+                    "error": "",
+                    "kind": kind,
+                    "fetched_at": now.isoformat(),
+                }
+            )
+            return raw_html, final_url
+        except Exception as exc:  # noqa: BLE001 - every failure must be recorded
+            fetch_log.append(
+                {
+                    "url": url[:1000],
+                    "final_url": "",
+                    "status": getattr(exc, "status_code", None),
+                    "ok": False,
+                    "error": str(exc)[:300],
+                    "kind": kind,
+                    "fetched_at": now.isoformat(),
+                }
+            )
+            return None
+
+    if home_url:
+        fetched = _fetch(home_url, "homepage")
+        if fetched:
+            home_html, home_final = fetched
             _add_page(home_url, home_html, home_final)
             home_url = home_final
-        except Exception:
-            pass
 
     for url in _discover_team_links(home_url, home_html) + _candidate_pages(site):
         if len(pages) >= 6:
             break
         if not url or url in seen:
             continue
-        try:
-            raw_html, final_url = http_get_text(url)
-        except Exception:
+        fetched = _fetch(url, _page_kind(url))
+        if not fetched:
             continue
+        raw_html, final_url = fetched
         _add_page(url, raw_html, final_url)
 
     # Registry pages (YC company pages) list founders explicitly.
     for url in [
         u for u in (company.source_urls or []) if "ycombinator.com/companies/" in u and u not in seen
     ][:2]:
-        try:
-            raw_html, final_url = http_get_text(url)
-        except Exception:
+        fetched = _fetch(url, "registry")
+        if not fetched:
             continue
+        raw_html, final_url = fetched
         _add_page(url, raw_html, final_url)
+
+    company.founder_fetch_log = fetch_log[-40:]
 
     if not pages:
         company.founder_discovery_status = "NOT_FOUND"
         company.founder_checked_at = now
         company.founder_checked_urls = []
+        company.founder_extraction_method = ""
+        failures = sum(1 for entry in fetch_log if not entry["ok"])
         company.verification_notes = (
-            (company.verification_notes or "") + " Founder discovery: no company or registry page reachable."
+            (company.verification_notes or "")
+            + f" Founder discovery: no company or registry page reachable ({failures}/{len(fetch_log)} fetches failed)."
         )[:2000]
         db.flush()
-        return {"ok": False, "status": "NOT_FOUND", "reason": "no pages reachable", "founders": 0, "pages": []}
+        return {
+            "ok": False,
+            "status": "NOT_FOUND",
+            "reason": "no pages reachable",
+            "founders": 0,
+            "pages": [],
+            "fetch_log": fetch_log,
+            "extraction_method": "",
+        }
 
     team_first = sorted(pages, key=lambda p: 0 if p["kind"] == "team" else 1 if p["kind"] == "homepage" else 2)
     combined = "\n".join(p["text"] for p in team_first)
@@ -399,6 +488,8 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         temperature=0.1,
     )
     data = result.data if result.is_llm and result.data else heuristic
+    extraction_method = result.mode or ("llm" if result.is_llm else "heuristic")
+    company.founder_extraction_method = extraction_method
     llm_people = data.get("people") if isinstance(data.get("people"), list) else []
 
     candidates: list[dict] = []
@@ -453,9 +544,18 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                     evidence = page
         if evidence is None:
             continue
+        if _is_investor_or_advisor(evidence["text"], name, designation):
+            logger.info(
+                "skipping %s: %r sits in an investors/advisors section", name, designation
+            )
+            continue
 
         role_rank = rank_designation(designation)
         grade = _grade(role_rank, evidence["is_company"])
+        role_adjacent = _role_is_adjacent(evidence["text"], name, designation)
+        # Identity is graded by `grade`; the designation is only VERIFIED when
+        # the role text sits next to the name in the fetched excerpt.
+        designation_status = "VERIFIED" if role_adjacent else "PARTIALLY_VERIFIED"
         email = str(person.get("public_email") or "").strip().lower()
         email_on_page = bool(email) and email in {e.lower() for e in _emails_from_html(evidence["html"])}
         profile_url = _profile_url_from_html(evidence["html"], name)
@@ -497,6 +597,9 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         existing.seniority_rank = role_rank
         existing.official_website = (site or company.website)[:600]
         existing.verification_status = grade
+        existing.designation_verification_status = designation_status
+        existing.profile_verification_status = "VERIFIED" if profile_url else "NOT_FOUND"
+        existing.extraction_method = extraction_method
         existing.evidence_url = evidence["url"][:800]
         existing.evidence_excerpt = _excerpt(evidence["text"], name)
         existing.source_urls = list(dict.fromkeys([*(existing.source_urls or []), evidence["url"]]))[:8]
@@ -505,6 +608,9 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         existing.verified = grade == "VERIFIED"
         if profile_url:
             existing.public_profile_url = profile_url
+        else:
+            # Do not keep a profile link that this pass could not attribute.
+            existing.public_profile_url = ""
         existing.contact_page_url = (contact_page_url or existing.contact_page_url or "")[:800]
         existing.contact_form_url = (contact_form_url or existing.contact_form_url or "")[:800]
         existing.contact_status = contact_status
@@ -538,9 +644,18 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
 
     # Drop pipeline-owned rows that this pass could no longer evidence (stale or
     # testimonial contacts), so a company's founder list matches its evidence.
+    # User-confirmed emails are never pruned.
     kept_ids = {f.id for f in kept if f.id}
     for stale in list(company.founders):
-        if stale.id in kept_ids or not (stale.evidence_url or (stale.research_notes or "").startswith("Evidence:")):
+        if stale.id in kept_ids:
+            continue
+        pipeline_owned = bool(stale.evidence_url) or (stale.research_notes or "").startswith("Evidence:")
+        unverified_stale = (
+            stale.verification_status == "UNVERIFIED"
+            and not stale.public_email
+            and stale.email_verification_status != "user_verified"
+        )
+        if not (pipeline_owned or unverified_stale):
             continue
         try:
             company.founders.remove(stale)
@@ -568,5 +683,7 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         "created": created,
         "updated": updated,
         "pages": [p["url"] for p in pages],
+        "fetch_log": fetch_log,
+        "extraction_method": extraction_method,
         "ai_mode": result.mode,
     }

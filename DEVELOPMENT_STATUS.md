@@ -14,7 +14,7 @@ passes (126 tests) and the API serves the discovered data.
 | --- | --- |
 | Backend API (74 documented routes) | âœ… running, health OK |
 | Database models (30 tables) | âœ… match the migrated schema |
-| Alembic migrations | âœ… head `4e8a1f6c2d90`; drift check reports 0 differences |
+| Alembic migrations | âœ… head `5f9c2a1b3d70`; drift check reports 0 differences |
 | Backend tests | âœ… 126 passed |
 | Frontend build | âœ… TypeScript + Vite (1668 modules) |
 | Live connector healthcheck | âœ… 16 sources, 0 failures, 1 skipped (Brave) |

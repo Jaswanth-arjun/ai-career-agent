@@ -343,4 +343,5 @@ Full interactive docs at `/api/docs`.
 See [`CORE_FEATURE_AUDIT.md`](CORE_FEATURE_AUDIT.md),
 [`SOURCE_INTEGRATION_STATUS.md`](SOURCE_INTEGRATION_STATUS.md) and
 [`PHASE2_ACCEPTANCE_REPORT.md`](PHASE2_ACCEPTANCE_REPORT.md) for the Phase 2 acceptance results and blockers.
+[`FOUNDER_DISCOVERY_VALIDATION_REPORT.md`](FOUNDER_DISCOVERY_VALIDATION_REPORT.md) for the seven-case live founder-discovery validation.
 [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md) tracks the build state.

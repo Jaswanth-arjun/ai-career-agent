@@ -48,7 +48,7 @@ python -m pytest -q
 ## 2. Database migration and schema
 
 ```bash
-alembic upgrade head      # -> 4e8a1f6c2d90
+alembic upgrade head      # -> 5f9c2a1b3d70
 python -m scripts.schema_drift
 ```
 

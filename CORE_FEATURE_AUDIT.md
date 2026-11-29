@@ -102,7 +102,7 @@ API. No row below is marked working from code inspection alone._
 ## Test status
 
 - Backend: **126 passed** (`python -m pytest -q`).
-- Alembic: chain applies cleanly to head `4e8a1f6c2d90`; models and database
+- Alembic: chain applies cleanly to head `5f9c2a1b3d70`; models and database
   match (0 differences).
 - Frontend: TypeScript + Vite production build succeeds (1668 modules).
 - Live connectors: 16 reachable sources, 0 failures, 1 skipped (Brave).

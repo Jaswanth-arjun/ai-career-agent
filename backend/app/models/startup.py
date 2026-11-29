@@ -59,6 +59,13 @@ class StartupCompany(Base, UUIDMixin, TimestampMixin):
     )
     founder_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     founder_checked_urls: Mapped[list | None] = mapped_column(JSON, default=list)
+    # Every founder-page fetch attempt (success or failure), newest run only:
+    # [{url, final_url, status, ok, error, kind, fetched_at}]
+    founder_fetch_log: Mapped[list | None] = mapped_column(JSON, default=list)
+    # llm | heuristic — how the people were extracted in the last run.
+    founder_extraction_method: Mapped[str] = mapped_column(
+        String(30), default="", server_default=text("''"), nullable=False
+    )
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     research_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     embedding: Mapped[list | None] = mapped_column(EmbeddingType(), nullable=True)
@@ -162,9 +169,22 @@ class Founder(Base, UUIDMixin, TimestampMixin):
         String(320), default="", server_default=text("''"), nullable=False
     )
     # ---------- identity evidence ----------
+    # `verification_status` grades *identity* (is this person really at the
+    # company?). Designation, profile and email are graded separately so the UI
+    # can never imply an email exists just because the name is verified.
     # VERIFIED | PARTIALLY_VERIFIED | UNVERIFIED (NOT_FOUND lives on the company)
     verification_status: Mapped[str] = mapped_column(
         String(30), default="UNVERIFIED", server_default="UNVERIFIED", nullable=False, index=True
+    )
+    designation_verification_status: Mapped[str] = mapped_column(
+        String(30), default="UNVERIFIED", server_default="UNVERIFIED", nullable=False
+    )
+    profile_verification_status: Mapped[str] = mapped_column(
+        String(30), default="NOT_FOUND", server_default="NOT_FOUND", nullable=False
+    )
+    # llm | heuristic — recorded per inserted/updated founder row.
+    extraction_method: Mapped[str] = mapped_column(
+        String(30), default="", server_default=text("''"), nullable=False
     )
     official_website: Mapped[str] = mapped_column(
         String(600), default="", server_default=text("''"), nullable=False

@@ -56,9 +56,11 @@ def _company(db, *, source_urls=None):
 def _mock_http(monkeypatch, pages: dict[str, str]):
     normalized = {k.rstrip("/"): v for k, v in pages.items()}
 
-    def fake(url: str, timeout=None):  # noqa: ANN001
+    def fake(url: str, timeout=None, headers=None, with_status=False):  # noqa: ANN001
         key = url.rstrip("/")
         if key in normalized:
+            if with_status:
+                return normalized[key], key, 200
             return normalized[key], key
         raise RuntimeError(f"404 {url}")
 

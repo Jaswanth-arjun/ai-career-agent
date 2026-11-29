@@ -213,10 +213,12 @@ def test_founder_discovery_rejects_hallucinations_and_guesses(db, monkeypatch):
     company, _ = upsert_startup(db, DiscoveredCompany(name="Acme AI", website="https://acme.test"))
     db.commit()
 
-    def fake_get_text(url, timeout=None, headers=None):
+    def fake_get_text(url, timeout=None, headers=None, with_status=False):
         if url.rstrip("/").endswith("/about"):
-            return ABOUT_HTML, "https://acme.test/about"
-        return HOME_HTML, "https://acme.test"
+            value, final = ABOUT_HTML, "https://acme.test/about"
+        else:
+            value, final = HOME_HTML, "https://acme.test"
+        return (value, final, 200) if with_status else (value, final)
 
     monkeypatch.setattr(founder_service, "http_get_text", fake_get_text)
     monkeypatch.setattr(founder_service, "get_provider", lambda: FakeFounderProvider())

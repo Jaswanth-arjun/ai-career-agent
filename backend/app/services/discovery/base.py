@@ -146,8 +146,26 @@ def http_get_json(
     raise RuntimeError(f"GET {url} failed after retries: {last_error}")
 
 
-def http_get_text(url: str, timeout: int | None = None, headers: dict | None = None) -> tuple[str, str]:
-    """Return (text, final_url). Only text/html is accepted."""
+class HttpGetError(RuntimeError):
+    """A failed page fetch that preserves the HTTP status when one exists."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def http_get_text(
+    url: str,
+    timeout: int | None = None,
+    headers: dict | None = None,
+    with_status: bool = False,
+):
+    """Return (text, final_url), plus the status code when ``with_status``.
+
+    Callers that only need the page keep the original two-tuple contract.
+    Failures raise :class:`HttpGetError`, which carries ``status_code`` so
+    callers can record exactly why a page could not be read.
+    """
     with httpx.Client(
         timeout=timeout or settings.http_timeout_seconds,
         follow_redirects=True,
@@ -159,11 +177,14 @@ def http_get_text(url: str, timeout: int | None = None, headers: dict | None = N
     ) as client:
         resp = client.get(url)
     if resp.status_code >= 400:
-        raise RuntimeError(f"HTTP {resp.status_code} for {url}")
+        raise HttpGetError(f"HTTP {resp.status_code} for {url}", resp.status_code)
     ctype = resp.headers.get("content-type", "").lower()
     if not any(token in ctype for token in ("html", "text", "xml", "atom", "rss")):
-        raise RuntimeError(f"Unsupported content type {ctype}")
-    return resp.text[:1_500_000], str(resp.url)
+        raise HttpGetError(f"Unsupported content type {ctype}", resp.status_code)
+    text = resp.text[:1_500_000]
+    if with_status:
+        return text, str(resp.url), resp.status_code
+    return text, str(resp.url)
 
 
 def clean_description(html: str, limit: int = 12000) -> str:

@@ -136,6 +136,13 @@ export default function FoundersPage() {
                         {f.startup.name}
                       </Link>
                     )}
+                    <div className="mt-1 flex flex-wrap gap-x-1.5 gap-y-0.5 text-[9px] text-slate-500">
+                      <span>identity: {f.identity_verification_status || f.verification_status || "UNVERIFIED"}</span>
+                      <span>· designation: {f.designation_verification_status || "UNVERIFIED"}</span>
+                      <span>· profile: {f.profile_verification_status || "NOT_FOUND"}</span>
+                      <span>· email: {f.email_verification_status || "unavailable"}</span>
+                      {f.extraction_method && <span>· via {f.extraction_method}</span>}
+                    </div>
                   </div>
                   {f.email_available ? (
                     <BadgeCheck className="h-4 w-4 text-emerald-400" />

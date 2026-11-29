@@ -132,6 +132,19 @@ export interface Startup {
   last_researched_at?: string;
   created_at?: string;
   founder_count: number;
+  founder_discovery_status?: string;
+  founder_checked_at?: string | null;
+  founder_checked_urls?: string[];
+  founder_fetch_log?: Array<{
+    url: string;
+    final_url?: string;
+    status?: number | null;
+    ok: boolean;
+    error?: string;
+    kind?: string;
+    fetched_at?: string;
+  }>;
+  founder_extraction_method?: string;
   verified_contact_count: number;
   active_job_count: number;
   match_score?: number | null;
@@ -248,6 +261,10 @@ export interface Founder {
   evidence_url?: string;
   evidence_excerpt?: string;
   verification_status?: "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIED";
+  identity_verification_status?: "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIED";
+  designation_verification_status?: "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIED";
+  profile_verification_status?: "VERIFIED" | "PARTIALLY_VERIFIED" | "NOT_FOUND";
+  extraction_method?: string;
   discovered_at?: string | null;
   last_verified_at?: string | null;
   public_profile_url: string;

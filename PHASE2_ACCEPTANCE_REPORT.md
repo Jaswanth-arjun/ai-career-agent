@@ -9,7 +9,7 @@ its tests, or live HTTP endpoints. Blockers are stated explicitly._
 | --- | --- |
 | Backend tests | **126 passed** (`python -m pytest -q`) |
 | Frontend build | **Passed** (TypeScript + Vite) |
-| Alembic current | `4e8a1f6c2d90 (head)` |
+| Alembic current | `5f9c2a1b3d70 (head)` — advanced by the founder-discovery validation migration |
 | Alembic check | No new upgrade operations detected |
 | Live worker/Beat | 5 scheduled runs before restart, 6 after restart |
 

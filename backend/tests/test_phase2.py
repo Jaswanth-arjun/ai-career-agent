@@ -166,12 +166,17 @@ def test_founder_contact_statuses_and_fallback_draft(db, monkeypatch):
     company, _ = upsert_startup(db, DiscoveredCompany(name="Contact Co", website="https://contact.test"))
     db.commit()
 
-    def fake_text(url, timeout=None, headers=None):
+    def fake_text(url, timeout=None, headers=None, with_status=False):
         if url.rstrip("/").endswith("/contact"):
-            return CONTACT_HTML, "https://contact.test/contact"
-        if url.rstrip("/").endswith("/about"):
-            return ABOUT_HTML, "https://contact.test/about"
-        return "<html><body>Contact Co builds workflow tools. <a href='/about'>About</a> <a href='/contact'>Contact</a></body></html>", "https://contact.test"
+            value, final = CONTACT_HTML, "https://contact.test/contact"
+        elif url.rstrip("/").endswith("/about"):
+            value, final = ABOUT_HTML, "https://contact.test/about"
+        else:
+            value, final = (
+                "<html><body>Contact Co builds workflow tools. <a href='/about'>About</a> <a href='/contact'>Contact</a></body></html>",
+                "https://contact.test",
+            )
+        return (value, final, 200) if with_status else (value, final)
 
     monkeypatch.setattr(founder_service, "http_get_text", fake_text)
     monkeypatch.setattr(founder_service, "get_provider", lambda: ContactProvider())
