@@ -202,7 +202,15 @@ def test_public_connect_flow(client, auth, db, monkeypatch):
     monkeypatch.setattr(
         gh_routes,
         "sync_repositories",
-        lambda db_, account: {"fetched": 1, "created": 1, "updated": 0, "analyzed": 0, "errors": []},
+        lambda db_, account, **kwargs: {
+            "fetched": 1,
+            "created": 1,
+            "updated": 0,
+            "analyzed": 0,
+            "errors": [],
+            "truncated": False,
+            **kwargs,
+        },
     )
     monkeypatch.setattr(
         gh_routes,

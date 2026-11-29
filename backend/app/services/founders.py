@@ -59,7 +59,25 @@ ROLE_RANK = [
     (9, r"\b(engineer|developer|designer|product manager|marketing|sales)\b"),
 ]
 
-TARGET_PAGES = ["", "/about", "/team", "/leadership", "/people", "/company", "/about-us", "/contact", "/contact-us", "/careers"]
+TARGET_PAGES = [
+    "",
+    "/about/leadership",
+    "/company/leadership",
+    "/leadership",
+    "/team",
+    "/about/team",
+    "/company/team",
+    "/our-team",
+    "/people",
+    "/about/people",
+    "/about",
+    "/company",
+    "/about-us",
+    "/contact",
+    "/contact-us",
+    "/careers",
+]
+MAX_PAGES = 9
 
 _NAME_RE = re.compile(r"^([A-Z][a-z]+(?:\s+[A-Z][a-z'\-]+){1,3})$")
 
@@ -73,6 +91,8 @@ NON_NAME_PHRASES = {
     "active founders", "active founder", "former founders", "former founder",
     "meet our founders", "our founders", "our team", "the team", "leadership",
     "company launches", "meet the team", "our people",
+    "open source", "open module", "customer engineers", "backed by builder",
+    "our customers", "customer stories",
 }
 
 # Roles that are commonly investors/advisors rather than company founders.
@@ -506,7 +526,7 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             home_url = home_final
 
     for url in _discover_team_links(home_url, home_html) + _candidate_pages(site):
-        if len(pages) >= 6:
+        if len(pages) >= MAX_PAGES:
             break
         if not url or url in seen:
             continue
@@ -545,6 +565,31 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             "reason": "no pages reachable",
             "founders": 0,
             "pages": [],
+            "fetch_log": fetch_log,
+            "extraction_method": "",
+        }
+
+    # The fetched pages must actually belong to this company. A mis-resolved
+    # website once made us list an ATS vendor's staff as a startup's founders.
+    name_tokens = [t for t in re.split(r"[^a-z0-9]+", (company.name or "").lower()) if len(t) > 2]
+    if name_tokens and not any(
+        any(token in page["text"].lower() for token in name_tokens) for page in pages
+    ):
+        company.founder_discovery_status = "NOT_FOUND"
+        company.founder_checked_at = now
+        company.founder_checked_urls = [p["url"] for p in pages][:10]
+        company.verification_notes = (
+            (company.verification_notes or "")
+            + f" Founder discovery: fetched pages never mention {company.name!r}; "
+            "refusing to attribute people to this company."
+        )[:2000]
+        db.flush()
+        return {
+            "ok": False,
+            "status": "NOT_FOUND",
+            "reason": "site does not mention the company",
+            "founders": len(company.founders),
+            "pages": [p["url"] for p in pages],
             "fetch_log": fetch_log,
             "extraction_method": "",
         }
@@ -609,6 +654,16 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         if not is_leadership_designation(designation):
             logger.info("skipping %s: designation %r is not a leadership role", name, designation)
             continue
+        if len(designation) > 90 or ("|" in designation and len(designation) > 40):
+            # Marketing copy or a byline, not a job title.
+            logger.info("skipping %s: designation looks like page copy", name)
+            continue
+        if re.search(r"\band\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\s*,", designation):
+            # Two people were merged into one line, e.g. "Founder and Jane Doe, CTO".
+            logger.info("skipping %s: designation contains a second person", name)
+            continue
+        # Drop a trailing lowercase handle, e.g. "Co-founder james406".
+        designation = re.sub(r"\s+[a-z][a-z0-9_]{3,}$", "", designation).strip()
         # Prefer the deterministic byline parsed from the designation; an
         # unrequested model-supplied `byline_company` must not override it.
         byline = (
@@ -803,6 +858,9 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         company.founder_discovery_status = (
             "VERIFIED" if best >= 2 else "PARTIALLY_VERIFIED" if best >= 1 else "UNVERIFIED"
         )
+    elif company.founders:
+        # Legacy rows remain, but this pass produced no new evidence for them.
+        company.founder_discovery_status = "UNVERIFIED"
     else:
         company.founder_discovery_status = "NOT_FOUND"
     company.founder_checked_at = now

@@ -65,9 +65,13 @@ def init_db() -> None:
     """Create tables (dev / first run). Alembic owns production schema."""
     import app.models  # noqa: F401  (register metadata)
 
-    if settings.is_postgres:
+    if settings.is_postgres and settings.pgvector_enabled:
         from sqlalchemy import text
 
-        with engine.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        except Exception:  # noqa: BLE001 - pgvector is optional
+            # Embeddings fall back to JSONB on servers without the extension.
+            pass
     Base.metadata.create_all(bind=engine)

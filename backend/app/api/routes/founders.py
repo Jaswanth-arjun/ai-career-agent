@@ -56,6 +56,8 @@ def list_founders(
             "industry": f.startup.industry,
             "logo_url": f.startup.logo_url,
             "website": f.startup.website,
+            "discovery_source": f.startup.discovery_source,
+            "founder_discovery_status": f.startup.founder_discovery_status,
         } if f.startup else None
         items.append(item)
     return {

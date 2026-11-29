@@ -90,9 +90,15 @@ python -m venv ../.venv
 # macOS/Linux: source ../.venv/bin/activate
 pip install -r requirements.txt
 
-# SQLite is the default; no database server needed.
+# PostgreSQL (local service). Create the role/database once:
+#   CREATE ROLE career LOGIN PASSWORD 'career';
+#   CREATE DATABASE career_agent OWNER career;
+# SQLite also works: set DATABASE_URL=sqlite:///./data/career_agent.db
 cp ../.env.example ../.env        # optional â€” every value has a working default
-alembic upgrade head
+alembic upgrade head              # on a DB already created by init_db: alembic stamp head
+# Move existing SQLite data into PostgreSQL:
+python -m scripts.copy_to_postgres --source sqlite:///./data/career_agent.db \
+    --target postgresql+psycopg://career:career@127.0.0.1:5432/career_agent
 uvicorn app.main:app --reload --port 8000
 
 # From the repo root (the command above only works inside backend/):
@@ -335,8 +341,11 @@ Full interactive docs at `/api/docs`.
   guessed, so those drafts remain unsendable until a user adds a personally
   verified one.
 - `Docker` was authored but could not be executed in the development sandbox
-  (no Docker daemon); local SQLite mode is fully exercised. The same applies to
-  PostgreSQL/pgvector runtime validation.
+  (no Docker daemon).
+- PostgreSQL **is** exercised (see `FOUNDER_DISCOVERY_AUDIT.md`): migrations,
+  30-table data copy, and founder discovery writes were verified against a local
+  PostgreSQL 18 server. That server has no pgvector extension, so embeddings run
+  in JSONB mode (`PGVECTOR_ENABLED=false`); the `vector` type path is unverified.
 - Real Gmail delivery requires Google OAuth credentials; local tests use the
   explicit simulation mode.
 

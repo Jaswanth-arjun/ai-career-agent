@@ -128,6 +128,11 @@ class Settings(BaseSettings):
     yc_algolia_index: str = "YCCompany_production"
     startup_cache_hours: int = 18
     job_recheck_hours: int = 12
+    # Wall-clock budget for the synchronous public-GitHub import during onboarding.
+    github_public_sync_seconds: int = 20
+    # Embeddings use the pgvector `vector` type when the extension is installed;
+    # set false on PostgreSQL servers without it (embeddings become JSONB).
+    pgvector_enabled: bool = True
 
     # ---------- Matching ----------
     match_weights_job: str = "skills=0.25,projects=0.20,experience=0.20,role=0.15,semantic=0.10,location=0.10"

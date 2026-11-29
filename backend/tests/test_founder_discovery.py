@@ -237,6 +237,91 @@ def test_engineer_is_not_stored_as_a_founder(db, monkeypatch):
     assert result["founders"] == 0
 
 
+def test_page_that_never_mentions_the_company_yields_no_founders(db, monkeypatch):
+    """A mis-resolved website must not donate its own team to this company."""
+    company = _company(db)
+    other_company_page = (
+        "<html><body><h2>Our team</h2><p>Jane Doe</p><p>Co-founder and CEO</p>"
+        "<p>We build recruiting software used by thousands of hiring teams "
+        "across the world.</p></body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: other_company_page})
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert result["founders"] == 0
+    assert company.founder_discovery_status == "NOT_FOUND"
+    assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 0
+
+
+def test_two_people_on_one_line_are_not_merged(db, monkeypatch):
+    """'Founder and Jane Doe, CTO' must not become one person's job title."""
+    company = _company(db)
+    page = (
+        "<html><body><p>Jane Doe</p><p>Founder and John Smith, CTO</p>"
+        "<p>Jane and John build supply software for industrial manufacturers across "
+        "Europe and North America.</p></body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: page})
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    for row in db.query(Founder).filter(Founder.startup_id == company.id).all():
+        assert "John Smith" not in (row.designation or "")
+    assert result["status"] in {"NOT_FOUND", "UNVERIFIED"}
+
+
+def test_trailing_handle_is_stripped_from_designation(db, monkeypatch):
+    company = _company(db)
+    page = (
+        "<html><body><p>Jane Doe</p><p>Co-founder jane406</p>"
+        f"<p>Jane started {company.name} and leads engineering across Europe and North "
+        "America for industrial manufacturers.</p></body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: page})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+    assert founder.designation.lower() == "co-founder"
+
+
+def test_api_payload_contains_every_required_evidence_field(db, monkeypatch):
+    """The API contract must expose identity, source and grade for each founder."""
+    from app.services.serializers import founder_out
+
+    company = _company(db)
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/team": TEAM_HTML})
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+    payload = founder_out(founder)
+
+    for key in (
+        "name",
+        "designation",
+        "company_id",
+        "company_name",
+        "official_website",
+        "public_profile_url",
+        "source_url",
+        "evidence_excerpt",
+        "verification_status",
+        "discovered_at",
+        "last_verified_at",
+        "startup_name",
+        "discovery_source",
+    ):
+        assert key in payload, key
+    assert payload["company_id"] == company.id
+    assert payload["source_url"].endswith("/team")
+    assert payload["verification_status"] == "VERIFIED"
+
+
 def test_quote_on_homepage_is_not_a_founder(db, monkeypatch):
     """A customer testimonial with a title must not become a founder."""
     company = _company(db)

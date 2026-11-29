@@ -85,20 +85,26 @@ class EmbeddingType(TypeDecorator):
         super().__init__()
 
     def load_dialect_impl(self, dialect: Any) -> Any:
-        if dialect.name == "postgresql":
+        # pgvector is optional: PostgreSQL without the extension stores embeddings
+        # as JSONB, and similarity is computed in Python (same as SQLite).
+        if dialect.name == "postgresql" and settings.pgvector_enabled:
             try:
                 from pgvector.sqlalchemy import Vector
 
                 return dialect.type_descriptor(Vector(self.dim))
-            except Exception:  # pragma: no cover - pgvector always installed in prod
-                return dialect.type_descriptor(Text())
+            except Exception:  # pragma: no cover - pgvector client missing
+                pass
+        if dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import JSONB
+
+            return dialect.type_descriptor(JSONB())
         return dialect.type_descriptor(Text())
 
     def process_bind_param(self, value: Any, dialect: Any) -> Any:
         if value is None:
             return None
         vec = [float(x) for x in value]
-        if dialect.name == "postgresql":
+        if dialect.name == "postgresql" and settings.pgvector_enabled:
             return vec
         return json.dumps(vec)
 

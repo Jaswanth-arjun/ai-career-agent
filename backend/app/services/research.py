@@ -88,7 +88,22 @@ LISTING_HOSTS = (
     "wellfound.com",
     "indeed.com",
     "glassdoor.com",
+    # ATS vendors: their own sites are never the company being researched.
+    "greenhouse.io",
+    "greenhouse.com",
+    "lever.co",
+    "ashbyhq.com",
+    "workable.com",
+    "smartrecruiters.com",
+    "recruitee.com",
+    "teamtailor.com",
+    "bamboohr.com",
+    "jobvite.com",
+    "icims.com",
+    "breezy.hr",
+    "applytojob.com",
 )
+
 
 ATS_BOARD_URL = {
     "greenhouse": "https://boards.greenhouse.io/{token}",
@@ -107,7 +122,47 @@ def _is_listing_domain(domain: str) -> bool:
     return any(domain == host or domain.endswith("." + host) for host in LISTING_HOSTS)
 
 
-def _company_website_from_links(links: list[str], current_domain: str = "") -> str:
+ASSET_HOST_PREFIXES = (
+    "cdn.", "static.", "assets.", "fonts.", "img.", "images.", "media.", "brand.",
+    "logos.", "files.", "downloads.", "go.",
+)
+ASSET_HOSTS = (
+    "googleapis.com",
+    "gstatic.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "ashbyprd.com",
+    "typekit.net",
+    "fontawesome.com",
+    "hubspot.com",
+    "hs-scripts.com",
+)
+
+
+def _is_asset_domain(domain: str) -> bool:
+    """CDNs, font services and static hosts are never a company's website."""
+    if not domain:
+        return True
+    if domain.startswith(ASSET_HOST_PREFIXES):
+        return True
+    return any(domain == host or domain.endswith("." + host) for host in ASSET_HOSTS)
+
+
+def _domain_matches_company(company: StartupCompany, domain: str) -> bool:
+    """True when the domain plausibly belongs to this company."""
+    flat = (domain or "").replace("-", "").replace(".", "")
+    if not flat:
+        return False
+    tokens = [t for t in _company_name_tokens(company.name) if len(t) > 3]
+    ats_token = re.sub(r"[^a-z0-9]+", "", (company.ats_token or "").lower())
+    if len(ats_token) > 3:
+        tokens.append(ats_token)
+    return any(token in flat for token in tokens)
+
+
+def _company_website_from_links(
+    links: list[str], current_domain: str = "", company: StartupCompany | None = None
+) -> str:
     """Pick the most-linked external company domain from an ATS/product page."""
     counts: Counter[str] = Counter()
     for link in links or []:
@@ -115,6 +170,10 @@ def _company_website_from_links(links: list[str], current_domain: str = "") -> s
         if not domain or _is_ats_domain(domain) or domain == current_domain:
             continue
         if "." not in domain or domain.replace(".", "").isdigit():
+            continue
+        if _is_listing_domain(domain) or _is_asset_domain(domain):
+            continue
+        if company is not None and not _domain_matches_company(company, domain):
             continue
         counts[domain] += 1
     if not counts:
@@ -194,6 +253,36 @@ def _ats_board_url(company: StartupCompany) -> str:
     return ""
 
 
+def _company_name_tokens(name: str) -> list[str]:
+    return [t for t in re.split(r"[^a-z0-9]+", (name or "").lower()) if len(t) > 2]
+
+
+def _guess_company_website(company: StartupCompany) -> str:
+    """Try the obvious domains for a company name or ATS token.
+
+    A guess is accepted only when the fetched page actually names the company,
+    so a wrong guess can never silently become this company's website.
+    """
+    token = (company.ats_token or "").strip().lower()
+    if not token:
+        token = re.sub(r"[^a-z0-9]+", "", (company.name or "").lower())[:40]
+    if not token or len(token) < 3:
+        return ""
+    tokens = _company_name_tokens(company.name)
+    for tld in (".com", ".ai", ".io"):
+        candidate = f"https://{token}{tld}"
+        page = research_website(candidate)
+        if not page.get("ok"):
+            continue
+        text = (page.get("text") or "").lower()
+        if not tokens or any(token_ in text for token_ in tokens):
+            company.verification_notes = (
+                f"Website resolved from domain guess {candidate} and confirmed by page content."
+            )[:2000]
+            return candidate
+    return ""
+
+
 def research_startup(db: Session, company: StartupCompany, force: bool = False) -> dict:
     """Enrich a company from its own public website. Cached by content hash."""
     now = datetime.now(timezone.utc)
@@ -210,7 +299,9 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
         if board_url:
             board_page = research_website(board_url)
             if board_page.get("ok"):
-                inferred = _company_website_from_links(board_page.get("links", []), domain_from_url(board_url))
+                inferred = _company_website_from_links(
+                    board_page.get("links", []), domain_from_url(board_url), company
+                )
                 if inferred:
                     url = inferred
                     company.website = inferred
@@ -222,6 +313,16 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
             if candidate and not _is_listing_domain(domain_from_url(candidate)):
                 url = candidate
                 break
+    if (
+        not url
+        or _is_ats_domain(domain_from_url(url))
+        or _is_listing_domain(domain_from_url(url))
+    ):
+        guessed = _guess_company_website(company)
+        if guessed:
+            url = guessed
+            company.website = guessed
+            company.domain = domain_from_url(guessed)
     if not url:
         company.last_researched_at = now
         company.verification_notes = "No company website available; research limited to discovery metadata."
@@ -255,7 +356,7 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
     page_domain = page.get("domain") or domain_from_url(page.get("url", url))
     page_is_ats = _is_ats_domain(page_domain)
     if page_is_ats:
-        inferred = _company_website_from_links(page.get("links", []), page_domain)
+        inferred = _company_website_from_links(page.get("links", []), page_domain, company)
         if inferred:
             inferred_page = research_website(inferred)
             if inferred_page.get("ok"):
@@ -277,10 +378,21 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
         company.verification_notes = (
             f"Researched from a listing page ({page_domain}); company website not confirmed."
         )[:2000]
-    if page.get("url") and (not company.website or _is_ats_domain(domain_from_url(company.website))):
-        company.website = page["url"][:600]
-        company.domain = page_domain[:240]
-    if not company.website and page.get("url"):
+    # Never adopt an ATS or listing URL as the company's website: doing so made
+    # research (and founder discovery) read the vendor's own site.
+    page_is_usable_site = bool(
+        page.get("url")
+        and not page_is_ats
+        and not _is_listing_domain(page_domain)
+        and not _is_asset_domain(page_domain)
+    )
+    current_domain = domain_from_url(company.website or "")
+    needs_site = bool(
+        not company.website
+        or _is_ats_domain(current_domain)
+        or _is_listing_domain(current_domain)
+    )
+    if page_is_usable_site and needs_site:
         company.website = page["url"][:600]
         company.domain = page_domain[:240]
 
@@ -367,7 +479,13 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
         )
     record_opening_check(company, "company_homepage", page.get("url", url), "page_checked", "Homepage fetched")
 
-    if not company.website and page.get("url"):
+    if (
+        not company.website
+        and page.get("url")
+        and not page_is_ats
+        and not _is_listing_domain(domain_from_url(page["url"]))
+        and not _is_asset_domain(domain_from_url(page["url"]))
+    ):
         company.website = page["url"][:600]
         company.domain = domain_from_url(page["url"])[:240]
     if not company.logo_url:

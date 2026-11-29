@@ -40,7 +40,12 @@ def main() -> int:
 
     db = SessionLocal()
     try:
+        from datetime import datetime, timezone
+
+        from app.core.timeutils import ensure_utc
+
         before = db.execute(select(StartupCompany.id)).scalars().all()
+        run_started = datetime.now(timezone.utc)
 
         if not args.no_discover:
             print(f"=== TEST A: live discovery over greenhouse:{args.boards} ===")
@@ -55,7 +60,13 @@ def main() -> int:
             ).scalars()
         )
         new_ids = [c.id for c in companies if c.id not in set(before)]
-        print(f"\ncompanies with a founder verdict: {len(companies)} (new in this run: {len(new_ids)})")
+        checked_now = [
+            c
+            for c in companies
+            if (ensure_utc(c.founder_checked_at) or run_started) >= run_started
+        ]
+        print(f"\ncompanies with a founder verdict: {len(companies)} "
+              f"(discovered this run: {len(new_ids)}, founder-checked this run: {len(checked_now)})")
 
         statuses: dict[str, int] = {}
         for company in companies:
@@ -63,6 +74,10 @@ def main() -> int:
         print(f"verdict distribution: {statuses}")
 
         print("\n=== TEST A: founder discovery started automatically ===")
+        for company in checked_now[:8]:
+            print(f"  {company.name:<24} discovery={company.discovery_source:<14} "
+                  f"verdict={company.founder_discovery_status:<20} "
+                  f"checked={company.founder_checked_at}")
         for company in [c for c in companies if c.id in set(new_ids)][:6]:
             print(f"  {company.name:<24} verdict={company.founder_discovery_status:<20} "
                   f"checked={company.founder_checked_at} founders={len(company.founders)}")

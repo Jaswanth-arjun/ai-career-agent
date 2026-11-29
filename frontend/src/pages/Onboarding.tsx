@@ -81,16 +81,15 @@ export default function Onboarding() {
     setError("");
     setSaving(true);
     try {
-      if (!skipGithub && form.github_username.trim()) {
-        try {
-          await post("/github/public", { username: form.github_username.trim() });
-          toast.success("GitHub connected — public repositories analysed");
-        } catch (err) {
-          toast.error(errorMessage(err));
-        }
-      }
+      // Finish onboarding first so a slow or failing GitHub import can never
+      // block it (it used to take 60s+ and surface as "Internal server error").
       await post("/profile/onboarding/complete");
       await refresh();
+      if (!skipGithub && form.github_username.trim()) {
+        void post("/github/public", { username: form.github_username.trim() })
+          .then(() => toast.success("GitHub connected — public repositories analysed"))
+          .catch((err) => toast.error(errorMessage(err)));
+      }
       navigate("/", { replace: true });
     } catch (err) {
       setError(errorMessage(err));

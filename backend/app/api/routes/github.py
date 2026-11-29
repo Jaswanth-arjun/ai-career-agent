@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -150,9 +151,20 @@ def connect_public(
             account.sync_status = "connected"
             db.add(account)
             db.flush()
-            stats = sync_repositories(db, account)
+            # Keep the interactive request bounded: a user with many repositories
+            # used to wait 60s+ here (and the browser gave up with a 500).
+            deadline = time.monotonic() + max(5, settings.github_public_sync_seconds)
+            stats = sync_repositories(db, account, deadline=deadline)
             profile = get_or_create_profile(db, user)
-            analysis = analyze_all_repositories(db, account, profile)
+            if time.monotonic() < deadline:
+                analysis = analyze_all_repositories(db, account, profile)
+            else:
+                stats["truncated"] = True
+                analysis = {
+                    "ok": True,
+                    "deferred": True,
+                    "reason": "public GitHub sync time budget reached",
+                }
             detect_skills_from_github(db, profile)
             profile.profile_completeness = compute_completeness(profile)
             refresh_embedding(db, profile)
@@ -162,6 +174,12 @@ def connect_public(
     except GitHubError as exc:
         db.rollback()
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - best-effort import must not 500
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail=f"GitHub import failed: {str(exc)[:200]}",
+        ) from exc
 
     try:
         recalculate_for_user(db, user, company_limit=120)

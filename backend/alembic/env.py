@@ -68,11 +68,15 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     connectable = create_engine(settings.database_url, poolclass=pool.NullPool)
     with connectable.connect() as connection:
-        if settings.is_postgres:
+        if settings.is_postgres and settings.pgvector_enabled:
             from sqlalchemy import text
 
-            connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-            connection.commit()
+            try:
+                connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                connection.commit()
+            except Exception:  # noqa: BLE001 - pgvector is optional
+                connection.rollback()
+                print("pgvector extension unavailable; embeddings will use JSONB")
         _configure(connection=connection)
         with context.begin_transaction():
             context.run_migrations()

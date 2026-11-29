@@ -14,6 +14,8 @@ import time
 import xml.etree.ElementTree as ET
 from typing import Any
 
+import httpx
+
 from app.core.config import settings
 from app.services.ai.guard import sanitize_external
 from app.services.discovery.base import (
@@ -831,6 +833,30 @@ def fetch_github_discovery(limit: int = 20) -> SourceResult:
 # --------------------------------------------------------------------------- #
 # Brave Search API — opt-in, requires BRAVE_SEARCH_API_KEY.
 # --------------------------------------------------------------------------- #
+SEARCH_SKIP_URL_HINTS = (
+    "/careers",
+    "/career/",
+    "/jobs/",
+    "/job/",
+    "/internship",
+    "/listing",
+    "/salary",
+    "/blog/",
+)
+SEARCH_SKIP_TITLE_HINTS = (
+    "intern",
+    "internship",
+    "hiring",
+    "jobs",
+    "job opening",
+    "careers",
+    "salary",
+    "guide",
+    "how to",
+    " vs ",
+    "top ",
+    "best ",
+)
 SEARCH_SKIP_DOMAINS = (
     "linkedin.com",
     "indeed.com",
@@ -873,6 +899,12 @@ def fetch_search_api(limit: int = 15) -> SourceResult:
             title = str(item.get("title") or "").strip()
             domain = domain_from_url(url)
             if not url or any(domain == d or domain.endswith("." + d) for d in SEARCH_SKIP_DOMAINS):
+                continue
+            # Search results are often job ads or articles, not company homepages.
+            if any(hint in url.lower() for hint in SEARCH_SKIP_URL_HINTS):
+                continue
+            lowered_title = title.lower()
+            if any(hint in lowered_title for hint in SEARCH_SKIP_TITLE_HINTS):
                 continue
             name = re.split(r"\s+[|\-–—:]\s+", title)[0].strip()
             if not name or len(name.split()) > 5 or len(name) < 2:

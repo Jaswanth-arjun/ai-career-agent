@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -309,9 +310,19 @@ def ownership_type(repo: dict[str, Any], login: str) -> str:
     return "team_contributor"
 
 
-def sync_repositories(db: Session, account: GitHubAccount, limit: int = MAX_ANALYZED_REPOS) -> dict[str, Any]:
+def sync_repositories(
+    db: Session,
+    account: GitHubAccount,
+    limit: int = MAX_ANALYZED_REPOS,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    """Sync and analyse public repositories.
+
+    ``deadline`` is a ``time.monotonic()`` value: work that would exceed it is
+    skipped so an interactive request (onboarding) cannot hang on GitHub.
+    """
     token = decrypt_secret(account.access_token_encrypted)
-    stats = {"fetched": 0, "created": 0, "updated": 0, "analyzed": 0, "errors": []}
+    stats = {"fetched": 0, "created": 0, "updated": 0, "analyzed": 0, "errors": [], "truncated": False}
     with GitHubClient(token) as client:
         try:
             repos = client.list_repos(account.login if not token else None)
@@ -327,6 +338,9 @@ def sync_repositories(db: Session, account: GitHubAccount, limit: int = MAX_ANAL
         selected = original[:limit] + forked[: max(2, limit // 3)]
 
         for repo_data in selected:
+            if deadline is not None and time.monotonic() > deadline:
+                stats["truncated"] = True
+                break
             try:
                 full_name = repo_data.get("full_name", "")
                 existing = db.execute(
@@ -354,11 +368,15 @@ def sync_repositories(db: Session, account: GitHubAccount, limit: int = MAX_ANAL
                 repo.dependencies = list(dict.fromkeys(deps))[:60]
 
                 repo.releases = client.releases(full_name)
-                repo.pr_count = client.paginated_count(f"/repos/{full_name}/pulls", {"state": "all"})
-                repo.issue_count = client.paginated_count(f"/repos/{full_name}/issues", {"state": "all"})
-                repo.commit_count = client.paginated_count(f"/repos/{full_name}/commits")
-                if not repo.is_fork:
-                    repo.user_commit_count = client.user_commit_count(full_name, account.login)
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is None or remaining > 8:
+                    repo.pr_count = client.paginated_count(f"/repos/{full_name}/pulls", {"state": "all"})
+                    repo.issue_count = client.paginated_count(f"/repos/{full_name}/issues", {"state": "all"})
+                    repo.commit_count = client.paginated_count(f"/repos/{full_name}/commits")
+                    if not repo.is_fork:
+                        repo.user_commit_count = client.user_commit_count(full_name, account.login)
+                else:
+                    stats["truncated"] = True
                 repo.evidence = {
                     "languages_api": list((langs or {}).keys()),
                     "structure_sampled": len(repo.structure or []),

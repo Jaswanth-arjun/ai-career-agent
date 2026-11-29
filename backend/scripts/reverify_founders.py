@@ -23,6 +23,12 @@ from app.services.founders import (  # noqa: E402
     is_leadership_designation,
     is_person_name,
 )
+from app.services.research import (  # noqa: E402
+    _is_asset_domain,
+    _is_ats_domain,
+    _is_listing_domain,
+)
+from app.services.text import domain_from_url  # noqa: E402
 
 
 def main() -> int:
@@ -44,6 +50,27 @@ def main() -> int:
                 db.rollback()
         db.commit()
         print(f"purged non-leadership / non-person rows: {purged}")
+
+        # Companies whose "website" is an ATS/listing vendor were never about that
+        # company; clear it and drop people harvested from the vendor's own pages.
+        cleared = 0
+        for company in db.execute(select(StartupCompany)).scalars().all():
+            domain = domain_from_url(company.website or "")
+            if not domain or not (
+                _is_ats_domain(domain) or _is_listing_domain(domain) or _is_asset_domain(domain)
+            ):
+                continue
+            for founder in list(company.founders):
+                db.delete(founder)
+            company.website = ""
+            company.domain = ""
+            company.website_verified = False
+            company.founder_discovery_status = ""
+            company.founder_checked_at = None
+            company.founder_checked_urls = []
+            cleared += 1
+        db.commit()
+        print(f"cleared ATS/listing websites that were never the company: {cleared}")
 
         company_ids = {f.startup_id for f in db.execute(select(Founder)).scalars().all()}
         companies = list(

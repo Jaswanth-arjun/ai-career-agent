@@ -136,6 +136,9 @@ export default function FoundersPage() {
                         {f.startup.name}
                       </Link>
                     )}
+                    <p className="truncate text-[10px] text-slate-600">
+                      source: {f.discovery_source || f.startup?.discovery_source || "unknown"}
+                    </p>
                     <div className="mt-1 flex flex-wrap gap-x-1.5 gap-y-0.5 text-[9px] text-slate-500">
                       <span>identity: {f.identity_verification_status || f.verification_status || "UNVERIFIED"}</span>
                       <span>· designation: {f.designation_verification_status || "UNVERIFIED"}</span>
@@ -169,6 +172,11 @@ export default function FoundersPage() {
                       {f.unverified_email
                         ? `Publicly seen but association unverified: ${f.unverified_email}`
                         : "No verified public email. Use a legitimate fallback channel below."}
+                    </p>
+                  )}
+                  {f.evidence_excerpt && (
+                    <p className="mt-1 line-clamp-2 text-[10px] italic leading-relaxed text-slate-500">
+                      “{f.evidence_excerpt.slice(0, 140)}…”
                     </p>
                   )}
                   <div className="mt-1.5 flex flex-wrap gap-2 text-[10px]">

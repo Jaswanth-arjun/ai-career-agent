@@ -325,15 +325,21 @@ def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_
             (StartupCompany.last_researched_at.is_(None)) | (StartupCompany.last_researched_at < cutoff),
         )
         .order_by(
-            case((StartupCompany.website != "", 0), else_=1),
-            StartupCompany.last_researched_at.asc().nullsfirst(),
+            # Never-researched companies first, newest first, so a startup found in
+            # this run is researched (and its founders discovered) immediately
+            # instead of waiting behind an old backlog.
+            case((StartupCompany.last_researched_at.is_(None), 0), else_=1),
+            StartupCompany.created_at.desc(),
+            StartupCompany.last_researched_at.asc(),
         )
         .limit(limit)
     )
     companies = list(db.execute(stmt).scalars())
     stats = {"researched": 0, "failed": 0, "jobs_from_ats": 0, "founders": 0}
+    researched: list[StartupCompany] = []
     for company in companies:
         try:
+            researched.append(company)
             outcome = research_startup(db, company)
             if outcome.get("ok"):
                 stats["researched"] += 1
@@ -347,14 +353,23 @@ def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_
             stats["failed"] += 1
         db.commit()
 
-    # Founders for the highest-signal companies lacking them.
+    # Founders for the companies researched just now (so a newly discovered
+    # startup is never left without a founder verdict), then the highest-signal
+    # companies still lacking founders.
     founder_stmt = (
         select(StartupCompany)
-        .where(StartupCompany.website != "", StartupCompany.is_active.is_(True))
+        .where(StartupCompany.is_active.is_(True))
         .order_by(StartupCompany.last_researched_at.desc().nullslast())
         .limit(60)
     )
-    candidates = [c for c in db.execute(founder_stmt).scalars() if not c.founders][:MAX_FOUNDERS_PER_RUN]
+    queue: list[StartupCompany] = []
+    seen_ids: set = set()
+    for company in [*researched, *db.execute(founder_stmt).scalars()]:
+        if company.id in seen_ids or company.founders:
+            continue
+        seen_ids.add(company.id)
+        queue.append(company)
+    candidates = queue[:MAX_FOUNDERS_PER_RUN]
     for company in candidates:
         try:
             outcome = discover_founders(db, company)

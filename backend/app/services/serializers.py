@@ -314,6 +314,7 @@ def founder_out(founder: Founder) -> dict[str, Any]:
     return {
         "id": founder.id,
         "startup_id": founder.startup_id,
+        "company_id": founder.startup_id,
         "startup_name": startup.name if startup else founder.company,
         "startup_website": (startup.website if startup else "") or founder.official_website,
         "discovery_source": startup.discovery_source if startup else "",
@@ -323,6 +324,7 @@ def founder_out(founder: Founder) -> dict[str, Any]:
         "company_name": founder.company,
         "official_website": founder.official_website or (startup.website if startup else ""),
         "evidence_url": founder.evidence_url or ((founder.source_urls or [""])[0] if founder.source_urls else ""),
+        "source_url": founder.evidence_url or ((founder.source_urls or [""])[0] if founder.source_urls else ""),
         "evidence_excerpt": founder.evidence_excerpt,
         "verification_status": founder.verification_status,
         "identity_verification_status": founder.verification_status,

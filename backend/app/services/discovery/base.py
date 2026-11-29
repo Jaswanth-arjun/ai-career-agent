@@ -181,7 +181,15 @@ def http_get_text(
     ctype = resp.headers.get("content-type", "").lower()
     if not any(token in ctype for token in ("html", "text", "xml", "atom", "rss")):
         raise HttpGetError(f"Unsupported content type {ctype}", resp.status_code)
-    text = resp.text[:1_500_000]
+    # Prefer UTF-8 regardless of what the server declares: pages that omit a
+    # charset are frequently UTF-8, and httpx would otherwise fall back to
+    # latin-1 and produce mojibake in extracted names.
+    raw = resp.content
+    try:
+        body = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        body = raw.decode(resp.encoding or "utf-8", errors="replace")
+    text = body[:1_500_000]
     if with_status:
         return text, str(resp.url), resp.status_code
     return text, str(resp.url)
