@@ -21,6 +21,9 @@ SOURCE_PRIORITY = {
     "linkedin_export": 3,
     "linkedin_text": 3,
     "linkedin_pdf": 3,
+    # A scan reads the live profile page, so it carries the same weight as an
+    # export and outranks a resume's thinner summary of the same history.
+    "linkedin_scan": 3,
     "resume": 2,
     "github": 1,
     "": 0,
@@ -202,13 +205,26 @@ def _upsert_education(db: Session, profile: CandidateProfile, rows: list, source
 
 
 def _upsert_experiences(db: Session, profile: CandidateProfile, rows: list, source: str) -> None:
-    existing = {(e.company.lower(), e.title.lower()) for e in profile.experiences}
+    existing = {(e.company.lower(), e.title.lower()): e for e in profile.experiences}
     for row in rows:
         if not isinstance(row, dict):
             continue
         company = str(row.get("company") or "")[:300]
         title = str(row.get("title") or "")[:300]
-        if not title or (company.lower(), title.lower()) in existing:
+        if not title:
+            continue
+        known = existing.get((company.lower(), title.lower()))
+        if known is not None:
+            # Keep the user's record, but fill detail a richer source brought.
+            description = str(row.get("description") or "")[:8000]
+            if description and not known.description:
+                known.description = description
+            if not known.highlights and known.description:
+                known.highlights = [h[:500] for h in (row.get("highlights") or [])][:10]
+            if not known.technologies:
+                known.technologies = [str(t)[:60] for t in (row.get("technologies") or [])][:25]
+            if not known.location and row.get("location"):
+                known.location = str(row["location"])[:200]
             continue
         highlights = row.get("highlights") or []
         if isinstance(highlights, str):
@@ -229,7 +245,7 @@ def _upsert_experiences(db: Session, profile: CandidateProfile, rows: list, sour
                 source=source,
             )
         )
-        existing.add((company.lower(), title.lower()))
+        existing[(company.lower(), title.lower())] = profile.experiences[-1]
     db.flush()
 
 

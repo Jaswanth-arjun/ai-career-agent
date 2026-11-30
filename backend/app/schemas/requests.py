@@ -52,6 +52,12 @@ class LinkedInRequest(BaseModel):
     linkedin_url: str = Field(min_length=8, max_length=500)
 
 
+class LinkedInScanRequest(BaseModel):
+    linkedin_url: str | None = Field(default=None, max_length=500)
+    # LinkedIn's session cookie value (li_at). Stored encrypted, never returned.
+    session_cookie: str | None = Field(default=None, max_length=4000)
+
+
 class LinkedInTextRequest(BaseModel):
     text: str = Field(min_length=20, max_length=200_000)
     linkedin_url: str | None = Field(default=None, max_length=500)

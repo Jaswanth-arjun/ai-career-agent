@@ -62,6 +62,10 @@ export interface Profile {
   about: string;
   location: string;
   linkedin_url: string;
+  linkedin_source?: string;
+  linkedin_session_connected?: boolean;
+  linkedin_last_scan_at?: string | null;
+  linkedin_scan_ok?: boolean | null;
   portfolio_url: string;
   public_email: string;
   phone: string;

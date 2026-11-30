@@ -229,7 +229,7 @@ export default function Onboarding() {
                   placeholder="https://www.linkedin.com/in/your-handle"
                 />
                 <span className="mt-1 block text-[11px] text-slate-500">
-                  We never scrape LinkedIn. Add the URL and upload your LinkedIn PDF export on the profile page.
+                  Add the URL, then scan or import it on the profile page (Resume & LinkedIn tab).
                 </span>
               </label>
               <label className="block">

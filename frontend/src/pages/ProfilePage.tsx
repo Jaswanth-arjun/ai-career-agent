@@ -8,14 +8,17 @@ import {
   FileUp,
   Github,
   Linkedin,
+  RefreshCw,
   Save,
+  ShieldCheck,
   Sparkles,
   Target,
+  Trash2,
   Upload,
   UserRound,
 } from "lucide-react";
 import { useApi } from "../hooks/useApi";
-import { api, errorMessage, get, post, put } from "../lib/api";
+import { api, del, errorMessage, get, post, put } from "../lib/api";
 import type { Profile, Settings } from "../lib/types";
 import { useToast } from "../context/ToastContext";
 import { splitList, formatDate } from "../lib/format";
@@ -55,6 +58,8 @@ export default function ProfilePage() {
   const [linkedinUrl, setLinkedinUrl] = useState("");
   const [linkedinPasteOpen, setLinkedinPasteOpen] = useState(false);
   const [linkedinPasteText, setLinkedinPasteText] = useState("");
+  const [linkedinSessionOpen, setLinkedinSessionOpen] = useState(false);
+  const [linkedinCookie, setLinkedinCookie] = useState("");
   const resumeRef = useRef<HTMLInputElement>(null);
   const linkedinRef = useRef<HTMLInputElement>(null);
   const linkedinExportRef = useRef<HTMLInputElement>(null);
@@ -167,6 +172,48 @@ export default function ProfilePage() {
     try {
       const res = await post<any>("/profile/linkedin", { linkedin_url: linkedinUrl });
       toast.info(res.message);
+      await reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving("");
+    }
+  };
+
+  const scanLinkedin = async (cookie?: string) => {
+    if (!linkedinUrl.trim()) {
+      toast.error("Add your LinkedIn profile URL first.");
+      return;
+    }
+    setSaving("linkedin-scan");
+    try {
+      const res = await post<any>("/profile/linkedin/scan", {
+        linkedin_url: linkedinUrl.trim(),
+        session_cookie: cookie || undefined,
+      });
+      toast.success(res.message);
+      setLinkedinSessionOpen(false);
+      setLinkedinCookie("");
+      await reload();
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail;
+      const message = typeof detail === "string" ? detail : detail?.message || errorMessage(err);
+      if (detail && typeof detail === "object" && (detail.requires_session || detail.session_expired)) {
+        setLinkedinSessionOpen(true);
+        toast.info(message);
+      } else {
+        toast.error(message);
+      }
+    } finally {
+      setSaving("");
+    }
+  };
+
+  const forgetLinkedinSession = async () => {
+    setSaving("linkedin-session");
+    try {
+      await del("/profile/linkedin/session");
+      toast.success("LinkedIn session cookie removed");
       await reload();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -484,7 +531,7 @@ export default function ProfilePage() {
           <Card>
             <CardTitle>LinkedIn</CardTitle>
             <form onSubmit={saveLinkedin} className="space-y-3">
-              <Field label="Profile URL" hint="Saved as your identity link. LinkedIn blocks automated page scans, so use the full-data import below.">
+              <Field label="Profile URL" hint="Saved as your identity link. Scan profile reads this URL and stores what it finds.">
                 <input
                   className="input"
                   value={linkedinUrl}
@@ -495,6 +542,14 @@ export default function ProfilePage() {
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="secondary" icon={Linkedin} loading={saving === "linkedin"}>
                   Save URL
+                </Button>
+                <Button
+                  type="button"
+                  icon={RefreshCw}
+                  onClick={() => scanLinkedin()}
+                  loading={saving === "linkedin-scan"}
+                >
+                  Scan profile
                 </Button>
                 <input
                   ref={linkedinExportRef}
@@ -520,20 +575,45 @@ export default function ProfilePage() {
                   Paste profile text
                 </Button>
               </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                {p.linkedin_session_connected ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                      <ShieldCheck className="h-3 w-3" /> Session connected
+                    </span>
+                    <button
+                      type="button"
+                      className="text-slate-400 underline hover:text-white"
+                      onClick={() => setLinkedinSessionOpen(true)}
+                    >
+                      Replace cookie
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-slate-400 hover:text-white"
+                      onClick={forgetLinkedinSession}
+                    >
+                      <Trash2 className="h-3 w-3" /> Forget
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="text-brand-300 underline hover:text-white"
+                    onClick={() => setLinkedinSessionOpen(true)}
+                  >
+                    Connect LinkedIn session
+                  </button>
+                )}
+                {p.linkedin_last_scan_at && (
+                  <span className="text-slate-500">Last scan: {formatDate(p.linkedin_last_scan_at)}</span>
+                )}
+              </div>
               <p className="rounded-lg border border-brand-500/25 bg-brand-500/10 px-3 py-2 text-[11px] leading-relaxed text-brand-100">
-                LinkedIn returns an access-control response to server-side visits (HTTP 999), so the URL alone
-                cannot be scanned. The <strong>data export ZIP</strong> gives the full record — every role with
-                its description, education, complete skills, certifications, languages and honours — far more
-                than the PDF. Download it from{" "}
-                <a
-                  href="https://www.linkedin.com/mypreferences/d/download-my-data"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline hover:text-white"
-                >
-                  LinkedIn → Settings → Data privacy → Get a copy of your data
-                </a>
-                .
+                <strong>Scan profile</strong> reads your profile page from the URL above using your own signed-in
+                LinkedIn session — the <code>li_at</code> cookie, stored encrypted and used only for this profile.
+                LinkedIn answers anonymous visits with HTTP 999, which is why a session is needed; once it is
+                connected, scan as often as you like. The data export ZIP and pasted text still work without it.
               </p>
               <input ref={linkedinRef} type="file" accept=".pdf" className="hidden" onChange={uploadLinkedinPdf} />
               <Button
@@ -629,6 +709,58 @@ export default function ProfilePage() {
           )}
         </div>
       )}
+
+      <Modal
+        open={linkedinSessionOpen}
+        title="Connect your LinkedIn session"
+        onClose={() => setLinkedinSessionOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setLinkedinSessionOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => scanLinkedin(linkedinCookie.trim())}
+              loading={saving === "linkedin-scan"}
+              disabled={linkedinCookie.trim().length < 10}
+            >
+              Save & scan
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-slate-400">
+            LinkedIn only serves your full profile to a signed-in session, so the scan needs your own
+            session cookie. It is encrypted at rest, never sent back to the browser, and is used only to
+            read the profile URL saved above.
+          </p>
+          <ol className="list-decimal space-y-1 pl-5 text-xs text-slate-400">
+            <li>Open LinkedIn in this browser and sign in.</li>
+            <li>
+              Developer tools (<kbd>F12</kbd>) → <strong>Application</strong> → <strong>Cookies</strong> →{" "}
+              <code>https://www.linkedin.com</code>.
+            </li>
+            <li>
+              Copy the value of <code>li_at</code> (long string starting with <code>AQED</code>).
+            </li>
+          </ol>
+          <Field label="li_at cookie value">
+            <input
+              className="input"
+              type="password"
+              value={linkedinCookie}
+              onChange={(e) => setLinkedinCookie(e.target.value)}
+              placeholder="AQED…"
+              autoComplete="off"
+            />
+          </Field>
+          <p className="text-[11px] text-slate-500">
+            Pasting the whole cookie string works too — only <code>li_at</code> is kept. Signing out of
+            LinkedIn in that browser expires the cookie; then reconnect with a fresh value.
+          </p>
+        </div>
+      </Modal>
 
       <Modal
         open={linkedinPasteOpen}

@@ -6,12 +6,17 @@ Instead we support every route that is both reliable and user-owned:
 
 1. Validate and normalise the profile URL (kept as an identity link).
 2. Probe it once, unauthenticated, to report honestly whether public access exists.
-3. Accept the official "Save to PDF" export (or a resume) for extraction.
-4. Accept the official **LinkedIn data export ZIP** (Settings -> Data privacy ->
+3. **Scan the profile URL** on the user's behalf using the LinkedIn session cookie
+   they supply (``li_at``). The cookie belongs to the same account whose profile
+   is being read, it is stored Fernet-encrypted, and the fetched page is parsed
+   exactly like pasted profile text. Without a session LinkedIn answers HTTP 999
+   or redirects to its sign-in wall, and that is reported instead of guessed at.
+4. Accept the official "Save to PDF" export (or a resume) for extraction.
+5. Accept the official **LinkedIn data export ZIP** (Settings -> Data privacy ->
    Get a copy of your data), which is far richer than the PDF: every position
    with its description, education, the complete skills list, certifications,
    languages, honours and publications.
-5. Accept **profile text pasted by the user** from their own logged-in session.
+6. Accept **profile text pasted by the user** from their own logged-in session.
 
 The result always states which path was used, so the UI can show the user exactly
 where each field came from.
@@ -99,6 +104,125 @@ def probe_public_profile(url: str) -> dict[str, Any]:
             result["reason"] = f"LinkedIn responded with HTTP {resp.status_code}."
     except Exception as exc:
         result["reason"] = f"Profile could not be reached: {str(exc)[:200]}"
+    return result
+
+
+# A browser-shaped request. LinkedIn answers a bare bot request with 999 even
+# when the page would be readable, so the headers below carry the same hints a
+# Chrome navigation sends.
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Cache-Control": "max-age=0",
+}
+
+_LI_AT_RE = re.compile(r"li_at=([^;\s]+)", re.IGNORECASE)
+
+
+def normalize_session_cookie(raw: str | None) -> str:
+    """Accept a bare ``li_at`` value or a pasted cookie string; keep only li_at."""
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    match = _LI_AT_RE.search(value)
+    if match:
+        return match.group(1).strip()
+    if value.lower().startswith("li_at:"):
+        return value.split(":", 1)[1].strip()
+    # A copied document.cookie string without li_at is unusable.
+    if ";" in value or "\n" in value:
+        return ""
+    return value[:4000]
+
+
+def extract_profile_text(html: str) -> str:
+    """Readable profile text from a LinkedIn profile page (no field guesses)."""
+    from bs4 import BeautifulSoup
+
+    if not html:
+        return ""
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup(["script", "style", "noscript", "svg", "header", "footer", "nav", "form"]):
+        tag.decompose()
+    root = soup.find("main") or soup.body or soup
+    lines: list[str] = []
+    for raw_line in root.get_text("\n").splitlines():
+        line = re.sub(r"[ \t\u00a0]+", " ", raw_line).strip()
+        if not line or (lines and lines[-1] == line):
+            continue
+        lines.append(line)
+    return "\n".join(lines)[:200_000]
+
+
+def fetch_profile_text(url: str, session_cookie: str = "") -> dict[str, Any]:
+    """Fetch the profile page and return its readable text.
+
+    Uses the user's own ``li_at`` session cookie when one is stored. Never loops,
+    retries, rotates identities or bypasses a challenge: a blocked response is
+    returned as a reason so the UI can say what to do next.
+    """
+    result: dict[str, Any] = {
+        "ok": False,
+        "status_code": None,
+        "reason": "",
+        "text": "",
+        "final_url": url,
+        "used_session": bool(session_cookie),
+    }
+    headers = dict(BROWSER_HEADERS)
+    if session_cookie:
+        headers["Cookie"] = f"li_at={session_cookie}"
+    try:
+        with httpx.Client(
+            timeout=min(settings.http_timeout_seconds, 30),
+            follow_redirects=True,
+            headers=headers,
+        ) as client:
+            resp = client.get(url)
+    except Exception as exc:  # network / TLS / timeout
+        result["reason"] = f"LinkedIn could not be reached: {str(exc)[:200]}"
+        return result
+
+    result["status_code"] = resp.status_code
+    result["final_url"] = str(resp.url)
+    final = str(resp.url).lower()
+    gated = (
+        resp.status_code in (999, 403, 401, 429)
+        or "authwall" in final
+        or "/checkpoint/" in final
+        or "/login" in final
+    )
+    if gated:
+        result["reason"] = (
+            "Your saved LinkedIn session has expired or was rejected. Paste a fresh li_at cookie and scan again."
+            if session_cookie
+            else "LinkedIn requires a signed-in session for this profile. Add your li_at session cookie (stored encrypted) and scan again."
+        )
+        result["requires_session"] = True
+        return result
+    if resp.status_code != 200:
+        result["reason"] = f"LinkedIn responded with HTTP {resp.status_code}."
+        return result
+
+    text = extract_profile_text(resp.text)
+    if len(text) < 200:
+        result["reason"] = "LinkedIn returned a page with no readable profile content (usually the sign-in wall)."
+        result["requires_session"] = not session_cookie
+        return result
+    result.update(ok=True, text=text, reason="profile page read from the saved LinkedIn session")
+    result.pop("requires_session", None)
     return result
 
 

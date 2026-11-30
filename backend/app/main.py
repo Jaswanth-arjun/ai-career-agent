@@ -50,7 +50,8 @@ app = FastAPI(
     version="1.0.0",
     description=(
         "Autonomous startup discovery, candidate intelligence, job matching and founder outreach. "
-        "All external data is treated as untrusted; nothing is scraped from LinkedIn."
+        "All external data is treated as untrusted. LinkedIn is read only with the user's own "
+        "signed-in session, their data export, or text they paste."
     ),
     lifespan=lifespan,
     docs_url=None if settings.is_production else "/api/docs",

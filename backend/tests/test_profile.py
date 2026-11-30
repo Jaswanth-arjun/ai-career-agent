@@ -288,6 +288,112 @@ def test_linkedin_export_rejects_non_zip(client, auth):
     assert resp.status_code == 400
 
 
+def _fake_fetch(result: dict):
+    def _fetch(url: str, session_cookie: str = "") -> dict:
+        _fetch.calls.append((url, session_cookie))  # type: ignore[attr-defined]
+        return dict(result, final_url=url, used_session=bool(session_cookie))
+
+    _fetch.calls = []  # type: ignore[attr-defined]
+    return _fetch
+
+
+def test_session_cookie_normalisation():
+    from app.services.linkedin import normalize_session_cookie
+
+    assert normalize_session_cookie("li_at=AQED123; JSESSIONID=abc") == "AQED123"
+    assert normalize_session_cookie("AQED123") == "AQED123"
+    assert normalize_session_cookie("li_at: AQED123") == "AQED123"
+    assert normalize_session_cookie("bcookie=123; lang=v=2") == ""
+    assert normalize_session_cookie(None) == ""
+
+
+def test_linkedin_scan_stores_profile_from_url(client, auth, monkeypatch):
+    from app.api.routes import profile as profile_routes
+
+    fetch = _fake_fetch({"ok": True, "status_code": 200, "reason": "ok", "text": SAMPLE_RESUME})
+    monkeypatch.setattr(profile_routes, "fetch_profile_text", fetch)
+
+    resp = client.post(
+        "/api/profile/linkedin/scan",
+        headers=auth,
+        json={
+            "linkedin_url": "linkedin.com/in/nelluru-jaswanth-a611ba2b3",
+            "session_cookie": "li_at=AQEDfake-session-cookie; JSESSIONID=xyz",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["counts"]["skills"] >= 4
+    assert body["counts"]["experiences"] >= 1
+    assert body["characters_extracted"] > 100
+
+    profile = body["profile"]
+    assert profile["linkedin_source"] == "profile_scan"
+    assert profile["linkedin_session_connected"] is True
+    assert profile["linkedin_scan_ok"] is True
+    assert profile["linkedin_last_scan_at"]
+    assert "linkedin_scan" in profile["data_sources"]
+    assert any(e["company"] == "TechNova Solutions" for e in profile["experiences"])
+    assert {s["name"] for s in profile["skills"]} >= {"Java", "React"}
+
+    # Only li_at is kept and passed to LinkedIn on the next scan.
+    assert fetch.calls[0][1] == "AQEDfake-session-cookie"
+    again = client.post("/api/profile/linkedin/scan", headers=auth, json={})
+    assert again.status_code == 200, again.text
+    assert fetch.calls[-1][1] == "AQEDfake-session-cookie"
+
+    # The cookie is never echoed back to the browser.
+    assert "AQEDfake-session-cookie" not in client.get("/api/profile", headers=auth).text
+
+
+def test_linkedin_scan_reports_missing_session(client, auth, monkeypatch):
+    from app.api.routes import profile as profile_routes
+
+    fetch = _fake_fetch(
+        {
+            "ok": False,
+            "status_code": 999,
+            "reason": "LinkedIn requires a signed-in session for this profile.",
+            "text": "",
+            "requires_session": True,
+        }
+    )
+    monkeypatch.setattr(profile_routes, "fetch_profile_text", fetch)
+
+    resp = client.post(
+        "/api/profile/linkedin/scan",
+        headers=auth,
+        json={"linkedin_url": "linkedin.com/in/someone"},
+    )
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["requires_session"] is True
+    assert "session" in detail["message"].lower()
+    assert detail["status_code"] == 999
+
+    bad = client.post("/api/profile/linkedin/scan", headers=auth, json={"linkedin_url": "https://example.com/x"})
+    assert bad.status_code == 400
+
+
+def test_forget_linkedin_session(client, auth, monkeypatch):
+    from app.api.routes import profile as profile_routes
+
+    fetch = _fake_fetch({"ok": True, "status_code": 200, "reason": "ok", "text": SAMPLE_RESUME})
+    monkeypatch.setattr(profile_routes, "fetch_profile_text", fetch)
+
+    client.post(
+        "/api/profile/linkedin/scan",
+        headers=auth,
+        json={"linkedin_url": "linkedin.com/in/whoever", "session_cookie": "AQEDsecretvalue"},
+    )
+    assert client.get("/api/profile", headers=auth).json()["profile"]["linkedin_session_connected"] is True
+
+    removed = client.delete("/api/profile/linkedin/session", headers=auth)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["linkedin_session_connected"] is False
+    assert client.get("/api/profile", headers=auth).json()["profile"]["linkedin_session_connected"] is False
+
+
 def test_linkedin_text_endpoint_parses_pasted_profile(client, auth):
     resp = client.post(
         "/api/profile/linkedin/text",

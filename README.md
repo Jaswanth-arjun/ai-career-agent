@@ -239,8 +239,9 @@ is configured.
 | Verified email | Listed publicly (`public_listed`) or confirmed by the user (`user_verified`) |
 | Funding / launches | Only stored when found in fetched source text; otherwise left empty |
 
-- LinkedIn is never scraped or automated. Only a user-provided URL probe and the
-  userâ€™s own PDF export are used.
+- LinkedIn is only read from data the user owns: a saved profile URL scanned with
+  the userâ€™s own `li_at` session cookie (stored Fernet-encrypted), their official
+  data export ZIP, or profile text they paste. Nothing is collected anonymously.
 - Emails are never pattern-guessed (`first.last@â€¦` is not generated).
 - If a public source fails, the run records the failure; it does not fabricate
   results.

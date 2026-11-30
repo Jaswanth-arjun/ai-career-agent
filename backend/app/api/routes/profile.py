@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.deps import get_current_user
+from app.core.security import decrypt_secret, encrypt_secret
 from app.db.session import get_db
 from app.models import CandidateSkill, User
 from app.schemas.requests import (
     LinkedInRequest,
+    LinkedInScanRequest,
     LinkedInTextRequest,
     ManualProfileRequest,
     PreferencesRequest,
@@ -20,7 +22,9 @@ from app.schemas.requests import (
 from app.services import audit
 from app.services.linkedin import (
     build_manual_profile,
+    fetch_profile_text,
     normalize_linkedin_url,
+    normalize_session_cookie,
     parse_linkedin_export,
     parse_linkedin_pdf,
     parse_linkedin_text,
@@ -137,18 +141,135 @@ def ingest_linkedin(
         "accessible": probe["accessible"],
         "status_code": probe["status_code"],
         "message": (
-            "Public profile reachable, but LinkedIn still gates most fields behind sign-in. "
-            "For the complete profile, import your official data export (.zip) or paste your profile text."
+            "Public profile reachable. Press Scan profile to read it and store the details."
             if probe["accessible"]
-            else "LinkedIn blocks automated profile access (HTTP 999/403/429), so the URL alone cannot be "
-            "scanned. The URL is saved; use the official data export (.zip) or paste your profile text for "
-            "full experience, education and skills."
+            else "URL saved. LinkedIn answers anonymous visits with HTTP 999, so press Scan profile "
+            "to read the page with your own signed-in session (li_at cookie, stored encrypted)."
         ),
-        "next_step": "linkedin_data_export_or_paste",
-        "requires_document": True,
-        "options": ["linkedin_data_export_zip", "paste_profile_text", "linkedin_pdf"],
+        "next_step": "linkedin_profile_scan",
+        "requires_document": not probe["accessible"],
+        "options": ["linkedin_profile_scan", "linkedin_data_export_zip", "paste_profile_text", "linkedin_pdf"],
         "profile": profile_out(profile),
     }
+
+
+@router.post("/linkedin/scan")
+def scan_linkedin(
+    payload: LinkedInScanRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Scan the profile URL itself and store what it contains.
+
+    LinkedIn serves member profiles only to a signed-in session, so the user's
+    own ``li_at`` cookie is used when supplied. It is encrypted at rest and the
+    fetched page is parsed exactly like pasted profile text.
+    """
+    profile = get_or_create_profile(db, user)
+    normalized = normalize_linkedin_url(payload.linkedin_url or profile.linkedin_url or "")
+    if not normalized:
+        raise HTTPException(status_code=400, detail="Add your LinkedIn profile URL first (/in/... or /pub/...)")
+
+    profile.linkedin_url = normalized
+    raw = dict(profile.linkedin_raw or {})
+    supplied = normalize_session_cookie(payload.session_cookie)
+    if supplied:
+        raw["session"] = {
+            "cookie_encrypted": encrypt_secret(supplied),
+            "connected_at": datetime.now(timezone.utc).isoformat(),
+        }
+    session_cookie = decrypt_secret((raw.get("session") or {}).get("cookie_encrypted")) or ""
+
+    fetch = fetch_profile_text(normalized, session_cookie)
+    if not fetch["ok"]:
+        raw["last_scan"] = {
+            "ok": False,
+            "reason": fetch["reason"],
+            "status_code": fetch["status_code"],
+            "attempted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        profile.linkedin_raw = raw
+        profile.profile_completeness = compute_completeness(profile)
+        audit.log_event(
+            db,
+            user.id,
+            "profile.linkedin_scan_blocked",
+            "profile",
+            profile.id,
+            meta={"status_code": fetch["status_code"], "used_session": fetch["used_session"]},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": fetch["reason"],
+                "requires_session": bool(fetch.get("requires_session")) or not session_cookie,
+                "session_expired": bool(session_cookie),
+                "status_code": fetch["status_code"],
+            },
+        )
+
+    try:
+        parsed, mode, model = parse_linkedin_text(fetch["text"], normalized)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    apply_parsed_data(db, profile, parsed, "linkedin_scan", mode)
+    profile.linkedin_source = "profile_scan"
+    raw["last_scan"] = {
+        "ok": True,
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+        "characters": len(fetch["text"]),
+        "ai_mode": mode,
+        "model": model,
+    }
+    profile.linkedin_raw = raw
+    profile.profile_completeness = compute_completeness(profile)
+    audit.log_event(
+        db,
+        user.id,
+        "profile.linkedin_scan",
+        "profile",
+        profile.id,
+        meta={"characters": len(fetch["text"]), "ai_mode": mode},
+    )
+    db.commit()
+    refresh_embedding(db, profile)
+    rebuild_profile_analysis(db, profile, force_llm=False)
+    db.commit()
+    db.refresh(profile)
+    matches = _maybe_recalculate(db, user)
+    counts = {
+        "experiences": len(parsed.get("experiences") or []),
+        "education": len(parsed.get("education") or []),
+        "skills": len(parsed.get("skills") or []),
+        "certifications": len(parsed.get("certifications") or []),
+        "projects": len(parsed.get("projects") or []),
+    }
+    return {
+        "profile": profile_out(profile),
+        "ai_mode": mode,
+        "model": model,
+        "characters_extracted": len(fetch["text"]),
+        "counts": counts,
+        "match_stats": matches,
+        "message": (
+            f"LinkedIn profile scanned: {counts['experiences']} roles, {counts['education']} education entries, "
+            f"{counts['skills']} skills stored."
+        ),
+    }
+
+
+@router.delete("/linkedin/session")
+def forget_linkedin_session(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove the stored LinkedIn session cookie."""
+    profile = get_or_create_profile(db, user)
+    raw = dict(profile.linkedin_raw or {})
+    raw.pop("session", None)
+    profile.linkedin_raw = raw
+    audit.log_event(db, user.id, "profile.linkedin_session_removed", "profile", profile.id)
+    db.commit()
+    return {"ok": True, "linkedin_session_connected": False, "message": "LinkedIn session cookie removed"}
 
 
 @router.post("/linkedin/upload")
