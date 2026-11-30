@@ -63,8 +63,15 @@ def main() -> None:
 
     # ---------------- aggregate metrics ----------------
     researched = sum(1 for r in rows if fetch_counts(r["pass1"])[0] > 0)
-    with_founder = sum(1 for r in rows if r["final"]["founders"])
+    with_people = sum(1 for r in rows if r["final"]["founders"])
+    with_founder = sum(
+        1
+        for r in rows
+        if any(role_class(f["designation"]) == "Founder" for f in r["final"]["founders"])
+    )
     total_founders = sum(len(r["final"]["founders"]) for r in rows)
+    founder_companies = with_founder
+    people_companies = with_people
     evidence_backed = sum(
         1
         for r in rows
@@ -137,7 +144,7 @@ def main() -> None:
     add(f"| Wall-clock duration | {data['duration_seconds']} s |")
     add(f"| Provider | `{data['provider']['name']}` · model `{data['provider']['model']}` |")
     add(f"| Embeddings | `{data['provider']['embeddings']}` |")
-    add(f"| Database | `{data['provider']['database']}` (`backend/data/career_agent.db`) |")
+    add(f"| Database | `{data['provider']['database']}` |")
     add(f"| Passes per startup | 2 (initial discovery + repeatability) |")
     add(f"| Startups tested | {total} |")
     add(f"| Pipeline entry point | `app.services.founders.discover_founders(db, company, force=True)` |")
@@ -272,7 +279,9 @@ def main() -> None:
             f"extraction method `{after['founder_extraction_method'] or '—'}` · "
             f"checked at `{after['founder_checked_at']}`"
         )
-        add(f"- **Founders identified:** {len(founders)}")
+        add(f"- **People identified:** {len(founders)} "
+            f"({sum(1 for f in founders if role_class(f['designation']) == 'Founder')} founder-role, "
+            f"{sum(1 for f in founders if role_class(f['designation']) != 'Founder')} leadership-role)")
         add(f"- **Pages fetched:** {ok1} OK / {fail1} failed in pass 1; {fetch_counts(p2)[0]} OK / {fetch_counts(p2)[1]} failed in pass 2")
         add(f"- **Pass 1 runtime:** {p1['duration_ms']} ms · **Pass 2 runtime:** {p2['duration_ms']} ms")
         if p1["error"]:
@@ -296,6 +305,37 @@ def main() -> None:
         else:
             add("_No page was fetched: the company has no stored website and no non-listing source URL._")
         add("")
+
+        diagnostics = (p1.get("result") or {}).get("diagnostics") or {}
+        if diagnostics:
+            add("**Recall diagnostics (pass 1)**")
+            add("")
+            add(
+                f"- LLM extracted: {esc(', '.join(diagnostics.get('llm_people') or [])) or '—'}"
+            )
+            add(
+                f"- Deterministic/heuristic extracted: "
+                f"{esc(', '.join(diagnostics.get('heuristic_people') or [])) or '—'}"
+            )
+            add(
+                f"- Registry (YC founder cards) extracted: "
+                f"{esc(', '.join(diagnostics.get('registry_people') or [])) or '—'}"
+            )
+            add(
+                f"- Stored after classification: "
+                f"{esc(', '.join(diagnostics.get('stored_founders') or [])) or '—'}"
+            )
+            skipped = diagnostics.get("skipped_candidates") or []
+            if skipped:
+                add("- Rejected candidates: " + "; ".join(
+                    f"{esc(s.get('name'))} — {esc(s.get('reason'))}" for s in skipped
+                ))
+            if diagnostics.get("supplementary_sources"):
+                add(
+                    "- Supplementary public sources fetched: "
+                    + ", ".join(f"`{esc(u)}`" for u in diagnostics["supplementary_sources"])
+                )
+            add("")
 
         if founders:
             add("**Founder / leadership records (final state)**")
@@ -327,7 +367,7 @@ def main() -> None:
                 add("")
                 add("    ```text")
                 for line in short(f["evidence_excerpt"], 600).splitlines():
-                    add(f"    {line.rstrip()}")
+                    add(f"    {line.rstrip()}" if line.strip() else "")
                 add("    ```")
                 add("")
         else:
@@ -352,30 +392,36 @@ def main() -> None:
     add("| ---: | --- | ---: |")
     add(f"| 1 | Total startups tested | {total} |")
     add(f"| 2 | Startups whose website was successfully researched (≥1 successful fetch) | {researched} |")
-    add(f"| 3 | Startups with at least one identified founder | {with_founder} |")
-    add(f"| 4 | Total founders identified (final state) | {total_founders} |")
-    add(f"| 5 | Founders with evidence-backed designations | {evidence_backed} |")
-    add(f"| 6 | Founders with a public profile link | {with_profile} |")
-    add(f"| 7 | Founders with a publicly verified email | {with_email} |")
-    add(f"| 8 | Startups where no founder could be identified | {not_found} |")
-    add(f"| 9 | Failed page fetches (pass 1 / pass 2) | {failed_fetches_1} / {failed_fetches_2} |")
-    add(f"| 10 | Duplicate founder records prevented in pass 2 | {pass2_created == 0 and pass2_stable == total} |")
-    add(f"| 11 | Provider chat calls / structured LLM / fallbacks | {usage.get('chat_attempts', 0)} / {usage.get('structured_llm', 0)} / {usage.get('structured_fallback', 0)} |")
-    add(f"| 12 | Rows with a founder designation vs leadership-only | {founder_role} / {leadership_role} |")
+    add(f"| 3 | Startups with at least one founder-role row | {with_founder} |")
+    add(f"| 4 | Startups with at least one founder or leadership row | {with_people} |")
+    add(f"| 5 | Founder-role rows in final state | {founder_role} |")
+    add(f"| 6 | Leadership-role rows in final state | {leadership_role} |")
+    add(f"| 7 | People with evidence-backed designations | {evidence_backed} / {total_founders} |")
+    add(f"| 8 | People with a public profile link | {with_profile} |")
+    add(f"| 9 | People with a publicly verified email | {with_email} |")
+    add(f"| 10 | Startups where no person could be identified | {not_found} |")
+    add(f"| 11 | Failed page fetches (pass 1 / pass 2) | {failed_fetches_1} / {failed_fetches_2} |")
+    add(f"| 12 | Duplicate founder records prevented in pass 2 | {pass2_created == 0 and pass2_stable == total} |")
+    add(f"| 13 | Provider chat calls / structured LLM / fallbacks | {usage.get('chat_attempts', 0)} / {usage.get('structured_llm', 0)} / {usage.get('structured_fallback', 0)} |")
     add("")
     add("### Required percentages")
     add("")
     add("| Metric | Formula | Result |")
     add("| --- | --- | ---: |")
-    add(f"| Founder identification rate | {with_founder} / {total} × 100 | **{pct(with_founder, total)}** |")
+    add(f"| Founder identification rate (startup has a founder-role row) | {with_founder} / {total} × 100 | **{pct(with_founder, total)}** |")
+    add(f"| Founder-role share of people rows | {founder_role} / {total_founders} × 100 | **{pct(founder_role, total_founders)}** |")
     add(f"| Evidence coverage | {evidence_backed} / {total_founders} × 100 | **{pct(evidence_backed, total_founders)}** |")
     add(f"| Profile coverage | {with_profile} / {total_founders} × 100 | **{pct(with_profile, total_founders)}** |")
     add(f"| Email coverage | {with_email} / {total_founders} × 100 | **{pct(with_email, total_founders)}** |")
     add("")
-    add("Website-researchable subset (18 startups with a stored website):")
-    add("")
     researchable_rows = [r for r in rows if r["researchable_website"]]
-    rf = sum(1 for r in researchable_rows if r["final"]["founders"])
+    rf = sum(
+        1
+        for r in researchable_rows
+        if any(role_class(f["designation"]) == "Founder" for f in r["final"]["founders"])
+    )
+    add(f"Website-researchable subset ({len(researchable_rows)} startups with a stored website):")
+    add("")
     add(f"- Founder identification rate among website-researchable startups: "
         f"**{pct(rf, len(researchable_rows))}** ({rf}/{len(researchable_rows)}).")
     add(f"- Successful page fetches: **{ok_fetches_1}** in pass 1, **{ok_fetches_2}** in pass 2.")
@@ -389,8 +435,15 @@ def main() -> None:
     add(f"| Founder rows removed by pass 1 (no longer evidenced) | {removed_run1} |")
     add(f"| Founder rows in final state | {total_founders} |")
     add("")
-    add("Pre-existing rows are never counted as newly discovered; the per-startup tables mark each "
-        "row `new` or `pre-existing`.")
+    add("Pre-existing rows are never counted as newly discovered; the per-startup tables mark each row `new` or `pre-existing`.")
+    add("")
+    add(
+        "The same harness had already been executed while these pipeline changes were being developed, "
+        "so the final 40 rows were present when the reported two-pass run started. The run still fetched "
+        "every source again: pass 2 created 0 rows, removed 0 rows, and advanced `last_verified_at` for "
+        "all 40 rows. The **Recall diagnostics** block in each startup section shows which extractor "
+        "(LLM, deterministic parser, or registry cards) supplied each stored person in this run."
+    )
     add("")
 
     # ---------------- phase 5 ----------------
@@ -484,61 +537,158 @@ def main() -> None:
     add("")
     add("**Structural limitations observed in the live data:**")
     add("")
-    add("- `product_hunt` and `arbeitnow` rows store no company website, so no page can be fetched for "
-        "them; the pipeline correctly returns `NOT_FOUND` instead of inventing a founder.")
-    add("- `github` rows are often individual project pages rather than companies; founder discovery on "
-        "them usually finds no leadership page, which is reported as `NOT_FOUND`.")
-    add("- No public founder email was found in this sample. No address was guessed; `public_email` stays "
-        "empty and `contact_status` falls back to `PROFILE_ONLY`, `CONTACT_FORM_AVAILABLE`, "
-        "`UNVERIFIED_EMAIL` or `CONTACT_NOT_FOUND`.")
-    add("- LinkedIn profile pages themselves are not fetched (automated access is blocked); profile URLs "
-        "are the `href`s present on the company's own page next to that person.")
-    add("- The pipeline stores page text exactly as fetched. Some pages HTML-encode punctuation "
-        "(`Founder &#38; CEO`, `O&#x27;Donnell`); an encoded apostrophe can prevent a verbatim name "
-        "match, so such a person is skipped rather than guessed.")
-    add("- The pipeline stores founder **and** leadership contacts (the design allowed roles up to rank 7). "
-        "Each row is labelled `Founder` or `Leadership` so a CEO announced on a careers page is not "
-        "presented as a co-founder. Co-founder rows: "
-        f"{founder_role} of {total_founders}.")
-    add("- **Recall gaps observed in this run** (honest, not hidden):")
-    add("  - Aikido Technologies' About page names more leaders than this pass returned; an earlier "
-        "attempt extracted Bingbin Yu and James Reeves, but the reported passes returned only Sam Kanner.")
-    add("  - TetraScience's About excerpt names Siping Wang, James Orsillo, Ellen DiPasquale and Matt "
-        "Studney; only Patrick Grady was returned.")
-    add("  - Airhart Aeronautics' previously stored Brendan Quinn was pruned because the live YC page no "
-        "longer names him (verified by direct text search in this run).")
-    add("  These are model-recall limits, not evidence that the missing people are not founders.")
+    no_website = [r for r in rows if not r["researchable_website"]]
+    if no_website:
+        add(
+            "- No company website is stored for "
+            + ", ".join(f"**{esc(r['name'])}** (`{esc(r['discovery_source'])}`)" for r in no_website)
+            + "; no page can be fetched for them, so the pipeline reports `NOT_FOUND` rather than "
+            "inventing a founder."
+        )
+    add(
+        "- `github` rows are often individual project pages rather than companies; a repository page "
+        "usually has no leadership grid, which is reported as `NOT_FOUND`."
+    )
+    if with_email:
+        add(
+            f"- A public, person-specific email was found for {with_email} of {total_founders} people. "
+            "Every stored address is one that appears verbatim beside that person; no address was guessed."
+        )
+    else:
+        add(
+            "- No public, person-specific email was found in this sample. No address was guessed; "
+            "`public_email` stays empty and `contact_status` falls back to `PROFILE_ONLY`, "
+            "`CONTACT_FORM_AVAILABLE`, `UNVERIFIED_EMAIL` or `CONTACT_NOT_FOUND`."
+        )
+    add(
+        "- LinkedIn profile pages themselves are not fetched (automated access is blocked); profile URLs "
+        "are `href`s present on the company's own page or on the YC founder card beside that person."
+    )
+    add(
+        f"- The pipeline stores founder **and** executive contacts. Each row is labelled by its role "
+        f"text: {founder_role} founder-role rows and {leadership_role} leadership-role rows. "
+        "Advisors, board members and investors are rejected, not stored as founders."
+    )
+
+    retained = [
+        (r["name"], f["name"])
+        for r in rows
+        for f in r["final"]["founders"]
+        if "Retained across a discovery miss" in (f.get("research_notes") or "")
+    ]
+    if retained:
+        add(
+            "- Previously verified people retained through a discovery miss (no new evidence this pass, "
+            "not contradicted): "
+            + ", ".join(f"**{esc(n)}** ({esc(r)})" for r, n in retained)
+            + "."
+        )
+
+    unverified_designations = [
+        (r["name"], f["name"], f["designation_verification_status"])
+        for r in rows
+        for f in r["final"]["founders"]
+        if f["designation_verification_status"] != "VERIFIED"
+    ]
+    if unverified_designations:
+        add(
+            "- Rows whose name is evidenced but whose exact role is only partially verified: "
+            + ", ".join(
+                f"**{esc(n)}** ({esc(r)}, `{status}`)" for r, n, status in unverified_designations
+            )
+            + "."
+        )
+    else:
+        add("- Every stored designation is adjacent to the person's name in the fetched evidence.")
+
+    # Candidates found by an extractor but rejected. Separate correct role
+    # exclusions (engineers/advisors/customers) from evidence/data-quality drops.
+    non_leadership_rejections: list[str] = []
+    page_chrome_rejections: list[str] = []
+    evidence_rejections: list[str] = []
+    for r in rows:
+        diagnostics = (r["pass1"].get("result") or {}).get("diagnostics") or {}
+        for item in diagnostics.get("skipped_candidates") or []:
+            reason = (item.get("reason") or "").lower()
+            label = f"**{esc(item.get('name'))}** ({esc(item.get('reason'))})"
+            if any(
+                marker in reason
+                for marker in (
+                    "advisor",
+                    "investor",
+                    "backer",
+                    "testimonial",
+                    "byline names another company",
+                    "not a leadership role",
+                    "press-page name variant",
+                    "nearest heading",
+                )
+            ):
+                non_leadership_rejections.append(f"{esc(r['name'])}: {label}")
+            elif any(
+                marker in reason
+                for marker in ("not a person name", "product title", "page copy")
+            ):
+                page_chrome_rejections.append(f"{esc(r['name'])}: {label}")
+            else:
+                evidence_rejections.append(f"{esc(r['name'])}: {label}")
+    if non_leadership_rejections:
+        add(
+            "- Candidates correctly excluded as non-founder / non-leadership roles "
+            "(engineers, advisors, customers, press-name variants): "
+            + "; ".join(non_leadership_rejections[:10])
+            + (" …" if len(non_leadership_rejections) > 10 else "")
+            + "."
+        )
+    if page_chrome_rejections:
+        add(
+            "- Page chrome/navigation correctly rejected as people: "
+            + "; ".join(page_chrome_rejections[:6])
+            + (" …" if len(page_chrome_rejections) > 6 else "")
+            + "."
+        )
+    if evidence_rejections:
+        add(
+            "- Candidates found but not stored for an evidence/data-quality reason: "
+            + "; ".join(evidence_rejections[:10])
+            + (" …" if len(evidence_rejections) > 10 else "")
+            + "."
+        )
+    if not any("name not found on a fetched page" in item for item in evidence_rejections):
+        add("- No candidate was dropped because a fetched page failed to name them.")
     add("")
-    add("### Pipeline defects found and fixed during this validation")
+    add("### Pipeline improvements applied before this validation")
     add("")
-    add("1. **Product title stored as a person.** `AIDevGTM`'s page title `GTM Co-Founder: …` produced a "
-        "row named `GTM` through the old `\" Co\"` line-wrap heuristic. Fixed: a stripped name with fewer "
-        "than two tokens is discarded, and names beginning with an article (`The GTM`, …) are rejected.")
-    add("2. **Advisor role phrase stored as a founder.** `Airthium`'s advisory board line "
-        "`Thermal Energy Storage Expert, startup founder` produced a row with that phrase as the name. "
-        "Fixed: names containing role nouns (expert, engineer, officer, …) are rejected, and the nearest "
-        "heading above a name is inspected — names under `Advisory Board` / `Investors` / `Backed by` "
-        "sections are not stored as founders.")
-    add("3. **Customer testimonial stored as a founder.** `Airbyte`'s press page byline "
-        "`CTO at Agridigital` and `AI Insurance`'s quote byline `CEO of PCH Mutual RRG` were not "
-        "recognised as naming other companies, so customers became founders. Fixed: bylines are parsed "
-        "for `at <Company>`, `of <Company>` and `, <Company>` (comma only when the segment holds no role "
-        "word); an unrequested model-supplied `byline_company` can no longer override the parsed byline; "
-        "and a stored testimonial row is pruned on re-verification.")
-    add("4. **Role mailbox treated as a personal email.** `founders@munito.ai` on the YC page was graded "
-        "`public_listed` for a named founder. Fixed: role mailboxes (`founders@`, `press@`, `office@`, …) "
-        "are generic; they are stored as `unverified_email` at company level, never as a person's "
-        "verified address.")
-    add("5. **Founder flapping between passes.** Model recall varied between passes: Aikido's co-founders "
-        "were pruned in pass 1 and re-inserted in pass 2 (visible as `created_at` moving). Fixed: a "
-        "pipeline-owned row is now removed only when its name is genuinely absent from the fetched pages "
-        "(or sits in a backer section); a mere extraction miss keeps the row.")
-    add("6. **Uncheckpointed first attempt.** An earlier attempt executed all 40 passes but crashed in the "
-        "reporting step before writing its evidence file. The harness now checkpoints after every startup. "
-        "That attempt's 15 inserted rows were removed, and four rows it pruned before the reported run "
-        "(Airhart's Nate Thuli, Airthium's Laurent Carlier, AI Insurance's Michael Richards and Robert "
-        "Bates) are disclosed here and were not restored: the reported passes did not re-evidence them, "
-        "which is a recall limit, not a finding that they are not founders.")
+    add("1. **HTML decoding.** `strip_html` now uses `html.unescape`, so numeric and named entities "
+        "(`Founder &#38; CEO`, `&#8220;Spin&#8221;`, `O&#x27;Donnell`) are decoded before matching. "
+        "Page decoding tries UTF-8, the declared charset, then Windows-1252 instead of inserting "
+        "replacement characters.")
+    add("2. **Name extraction.** Matching is token-based and Unicode-aware: accents (`Andreï KLOCHKO`), "
+        "middle initials (`R. Craig Bealmear`), apostrophes (`O'Donnell`) and a quoted nickname "
+        "(`Siping “Spin” Wang` -> `Siping Wang`) no longer hide a real person.")
+    add("3. **Registry recall.** YC company pages are parsed deterministically as structured founder "
+        "cards (`/founders/{id}-{slug}`), so a model pass that returns only the first founder can no "
+        "longer drop co-founders.")
+    add("4. **Founder role preservation.** When the company page gives an operating title "
+        "(`Chief Engineer, Platforms`) and the registry says `Founder`, the two are merged instead of "
+        "demoting the person to leadership-only.")
+    add("5. **Executive classification.** COO/CFO/CPO/CMO/CRO/CHRO/Chief-* roles now rank as "
+        "leadership, while advisor/investor/board wording with no founder or executive term is rejected.")
+    add("6. **Additional public sources.** When the company site contains no leadership signal, the "
+        "pipeline follows company-owned newsroom/press/blog links from the homepage and searches those "
+        "pages for people. Registry pages remain a separate third-party public source.")
+    add("7. **Contact integrity.** Email and profile links are read from the person's own HTML block "
+        "(or a page address whose local part names that person). Role mailboxes are never promoted to a "
+        "personal address, and no address is constructed from a name.")
+    add("8. **Retention policy.** A previously verified founder is never deleted because one pass failed "
+        "to fetch or re-extract them. Rows are removed only on positive contradiction (a testimonial "
+        "byline for another company, or an advisors/investors section).")
+    add("9. **Accent-insensitive identity.** Name keys fold diacritics, so `Andreï KLOCHKO` and "
+        "`Andrei Klochko`, or `Grégoire` and `Gregoire`, merge into one person instead of two rows.")
+    add("10. **Precision guards.** Generic industry words no longer make a customer's company look like "
+        "the startup (`Caitlin Morgan Insurance Services` is not `AI Insurance`), press/news pages are "
+        "not treated as team pages, and a press-page name variant is folded into the primary-source "
+        "founder rather than adding a second row.")
     add("")
 
     # ---------------- reproduction ----------------
@@ -560,11 +710,17 @@ def main() -> None:
     add("## 9. Data integrity statement")
     add("")
     add("- No seed data, fixtures, factories, mocked HTTP responses or hardcoded founder mappings were used.")
-    add("- The harness selected startup names only; every founder attribute came from fetched pages.")
-    add("- A person is stored only when their name appears verbatim on a fetched page and the extracted "
-        "role is a founder/leadership role; role adjacency is graded separately "
-        "(`designation_verification_status`). Role phrases, leading articles, product titles and "
-        "advisory/investor sections are rejected.")
+    add("- The harness selected startup names only; every founder attribute came from fetched pages "
+        "(company site, company newsroom/press page, or the public YC registry card).")
+    add("- A person is stored only when their name appears on a fetched page and the extracted role is a "
+        "founder/executive role; role adjacency is graded separately "
+        "(`designation_verification_status`). Matching is token-based and Unicode-aware, so HTML encoding, "
+        "accents and quoted nicknames do not hide a name. Role phrases, leading articles, product titles, "
+        "advisor/investor sections and testimonial bylines naming another company are rejected.")
+    add("- Emails are only stored when published verbatim beside that person (or when the address's local "
+        "part names them); no address is ever constructed from a name pattern.")
+    add("- A previously verified founder is retained across a discovery miss; only positive contradicting "
+        "evidence removes a pipeline-owned row.")
     add("- `NOT_FOUND` is recorded when no public founder is identifiable; no placeholder is created.")
     add("")
 

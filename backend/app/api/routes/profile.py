@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models import CandidateSkill, User
 from app.schemas.requests import (
     LinkedInRequest,
+    LinkedInTextRequest,
     ManualProfileRequest,
     PreferencesRequest,
     ProfileUpdate,
@@ -20,7 +21,9 @@ from app.services import audit
 from app.services.linkedin import (
     build_manual_profile,
     normalize_linkedin_url,
+    parse_linkedin_export,
     parse_linkedin_pdf,
+    parse_linkedin_text,
     probe_public_profile,
 )
 from app.services.matching import recalculate_for_user
@@ -134,12 +137,16 @@ def ingest_linkedin(
         "accessible": probe["accessible"],
         "status_code": probe["status_code"],
         "message": (
-            "Public profile reachable. Upload the LinkedIn PDF export to extract full details."
+            "Public profile reachable, but LinkedIn still gates most fields behind sign-in. "
+            "For the complete profile, import your official data export (.zip) or paste your profile text."
             if probe["accessible"]
-            else probe["reason"] or "LinkedIn does not allow automated profile extraction."
+            else "LinkedIn blocks automated profile access (HTTP 999/403/429), so the URL alone cannot be "
+            "scanned. The URL is saved; use the official data export (.zip) or paste your profile text for "
+            "full experience, education and skills."
         ),
-        "next_step": "upload_linkedin_pdf",
+        "next_step": "linkedin_data_export_or_paste",
         "requires_document": True,
+        "options": ["linkedin_data_export_zip", "paste_profile_text", "linkedin_pdf"],
         "profile": profile_out(profile),
     }
 
@@ -176,6 +183,109 @@ async def upload_linkedin_pdf(
         "model": model,
         "match_stats": matches,
         "message": "LinkedIn export parsed into your profile",
+    }
+
+
+@router.post("/linkedin/export")
+async def upload_linkedin_export(
+    file: UploadFile = File(...),
+    linkedin_url: str | None = Form(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Import LinkedIn's official data export ZIP (Settings -> Data privacy)."""
+    data = await file.read()
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"File exceeds {settings.max_upload_mb}MB limit")
+    if len(data) < 100:
+        raise HTTPException(status_code=400, detail="File looks empty or unreadable")
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Upload the LinkedIn data export .zip file")
+    try:
+        parsed, mode, model = parse_linkedin_export(file.filename or "linkedin-export.zip", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if linkedin_url:
+        normalized = normalize_linkedin_url(linkedin_url)
+        if normalized:
+            parsed["linkedin_url"] = normalized
+
+    profile = get_or_create_profile(db, user)
+    apply_parsed_data(db, profile, parsed, "linkedin_export", mode)
+    if parsed.get("linkedin_url") and not profile.linkedin_url:
+        profile.linkedin_url = parsed["linkedin_url"]
+    profile.linkedin_source = "data_export"
+    profile.profile_completeness = compute_completeness(profile)
+    audit.log_event(
+        db,
+        user.id,
+        "profile.linkedin_export",
+        "profile",
+        profile.id,
+        meta={"roles": len(parsed.get("experiences") or []), "skills": len(parsed.get("skills") or [])},
+    )
+    db.commit()
+    refresh_embedding(db, profile)
+    rebuild_profile_analysis(db, profile, force_llm=False)
+    db.commit()
+    db.refresh(profile)
+    matches = _maybe_recalculate(db, user)
+    return {
+        "profile": profile_out(profile),
+        "ai_mode": mode,
+        "model": model,
+        "counts": {
+            "experiences": len(parsed.get("experiences") or []),
+            "education": len(parsed.get("education") or []),
+            "skills": len(parsed.get("skills") or []),
+            "certifications": len(parsed.get("certifications") or []),
+            "languages": len(parsed.get("languages") or []),
+            "achievements": len(parsed.get("achievements") or []),
+            "publications": len(parsed.get("publications") or []),
+        },
+        "match_stats": matches,
+        "message": "LinkedIn data export parsed into your profile",
+    }
+
+
+@router.post("/linkedin/text")
+def import_linkedin_text(
+    payload: LinkedInTextRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Parse profile text the user copied from their own signed-in LinkedIn session."""
+    try:
+        parsed, mode, model = parse_linkedin_text(payload.text, payload.linkedin_url or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    profile = get_or_create_profile(db, user)
+    apply_parsed_data(db, profile, parsed, "linkedin_text", mode)
+    if parsed.get("linkedin_url") and not profile.linkedin_url:
+        profile.linkedin_url = parsed["linkedin_url"]
+    profile.linkedin_source = "pasted_text"
+    profile.profile_completeness = compute_completeness(profile)
+    audit.log_event(
+        db,
+        user.id,
+        "profile.linkedin_text",
+        "profile",
+        profile.id,
+        meta={"chars": len(payload.text), "ai_mode": mode},
+    )
+    db.commit()
+    refresh_embedding(db, profile)
+    rebuild_profile_analysis(db, profile, force_llm=False)
+    db.commit()
+    db.refresh(profile)
+    matches = _maybe_recalculate(db, user)
+    return {
+        "profile": profile_out(profile),
+        "ai_mode": mode,
+        "model": model,
+        "match_stats": matches,
+        "message": "LinkedIn profile text parsed into your profile",
     }
 
 

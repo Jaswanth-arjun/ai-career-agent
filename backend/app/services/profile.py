@@ -16,7 +16,15 @@ from app.services.text import canonical_skill, extract_skills, normalize_skill, 
 
 logger = logging.getLogger(__name__)
 
-SOURCE_PRIORITY = {"manual": 4, "linkedin_pdf": 3, "resume": 2, "github": 1, "": 0}
+SOURCE_PRIORITY = {
+    "manual": 4,
+    "linkedin_export": 3,
+    "linkedin_text": 3,
+    "linkedin_pdf": 3,
+    "resume": 2,
+    "github": 1,
+    "": 0,
+}
 
 
 def get_or_create_settings(db: Session, user: User) -> UserSettings:
@@ -300,6 +308,8 @@ def profile_text(profile: CandidateProfile, include_projects: bool = True) -> st
     if include_projects and profile.user and profile.user.github_account:
         projects = []
         for repo in profile.user.github_account.repositories:
+            if repo.is_excluded:
+                continue
             intel = repo.intelligence
             if intel and intel.quality_score >= 20:
                 tech = ", ".join(intel.technologies or [])
@@ -329,7 +339,7 @@ def rebuild_profile_analysis(db: Session, profile: CandidateProfile, force_llm: 
 
     repos = []
     if profile.user and profile.user.github_account:
-        repos = profile.user.github_account.repositories
+        repos = [r for r in profile.user.github_account.repositories if not r.is_excluded]
     verified_projects = [r for r in repos if not r.is_fork and (r.intelligence is not None)]
     contributions = [r for r in repos if r.is_fork and r.intelligence is not None]
 
@@ -415,7 +425,7 @@ def _strengths(profile: CandidateProfile, strongest: list[tuple[str, int]]) -> l
     if profile.experiences:
         out.append(f"{len(profile.experiences)} internship/work experience entries on record")
     if profile.user and profile.user.github_account:
-        repos = profile.user.github_account.repositories
+        repos = [r for r in profile.user.github_account.repositories if not r.is_excluded]
         original = [r for r in repos if not r.is_fork]
         if original:
             out.append(f"{len(original)} original public repositories with verifiable code")
@@ -448,6 +458,8 @@ def detect_skills_from_github(db: Session, profile: CandidateProfile) -> list[st
         return []
     found: set[str] = set()
     for repo in account.repositories:
+        if repo.is_excluded:
+            continue
         for lang in (repo.languages or {}).keys():
             found.add(lang)
         for dep in repo.dependencies or []:

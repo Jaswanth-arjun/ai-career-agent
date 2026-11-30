@@ -299,6 +299,7 @@ def run_pass(
                 "extraction_method",
                 "ai_mode",
                 "reason",
+                "diagnostics",
             )
         },
         "outcome": outcome,

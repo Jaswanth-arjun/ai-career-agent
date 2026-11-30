@@ -183,12 +183,21 @@ def http_get_text(
         raise HttpGetError(f"Unsupported content type {ctype}", resp.status_code)
     # Prefer UTF-8 regardless of what the server declares: pages that omit a
     # charset are frequently UTF-8, and httpx would otherwise fall back to
-    # latin-1 and produce mojibake in extracted names.
+    # latin-1 and produce mojibake in extracted names. If the bytes are not
+    # valid UTF-8, try the server's declared charset, then Windows-1252 (the
+    # common real-world encoding for curly quotes), and only then replace.
     raw = resp.content
-    try:
-        body = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        body = raw.decode(resp.encoding or "utf-8", errors="replace")
+    body = ""
+    for encoding in ("utf-8", resp.charset_encoding, resp.encoding, "cp1252"):
+        if not encoding:
+            continue
+        try:
+            body = raw.decode(encoding)
+            break
+        except (LookupError, UnicodeDecodeError):
+            continue
+    if not body:
+        body = raw.decode("utf-8", errors="replace")
     text = body[:1_500_000]
     if with_status:
         return text, str(resp.url), resp.status_code

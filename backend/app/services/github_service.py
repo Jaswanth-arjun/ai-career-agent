@@ -50,7 +50,13 @@ SECRET_FILE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-MAX_ANALYZED_REPOS = 14
+# Every repository on the account is catalogued; only evidence gathering and
+# analysis are bounded per run (each detail fetch costs several API calls).
+MAX_SYNC_REPOS = 1000
+MAX_DETAIL_REPOS = 40
+DETAIL_LIMIT_WITHOUT_TOKEN = 10
+DETAIL_REFRESH_HOURS = 24
+MAX_ANALYZED_REPOS = 40
 MAX_FILE_BYTES = 200_000
 
 DEP_FILES = [
@@ -175,18 +181,25 @@ class GitHubClient:
         return data
 
     def list_repos(self, login: str | None = None) -> list[dict[str, Any]]:
-        path = "/user/repos" if login is None and self.authenticated else f"/users/{login}/repos"
+        """List every repository the account can see (all pages, not just the first)."""
+        authenticated_self = login is None and self.authenticated
+        path = "/user/repos" if authenticated_self else f"/users/{login}/repos"
         repos: list[dict[str, Any]] = []
         page = 1
-        while page <= 3:
-            data = self.get(path, params={"per_page": 100, "page": page, "sort": "pushed", "affiliation": "owner,collaborator"})
+        per_page = 100
+        while len(repos) < MAX_SYNC_REPOS and page <= 100:
+            params: dict[str, Any] = {"per_page": per_page, "page": page, "sort": "pushed"}
+            if authenticated_self:
+                # Own, collaborator and organisation repositories in one listing.
+                params["affiliation"] = "owner,collaborator,organization_member"
+            data = self.get(path, params=params)
             if not data:
                 break
             repos.extend(data)
-            if len(data) < 100:
+            if len(data) < per_page:
                 break
             page += 1
-        return repos
+        return repos[:MAX_SYNC_REPOS]
 
     def languages(self, full_name: str) -> dict[str, int]:
         data = self.get(f"/repos/{full_name}/languages")
@@ -313,16 +326,30 @@ def ownership_type(repo: dict[str, Any], login: str) -> str:
 def sync_repositories(
     db: Session,
     account: GitHubAccount,
-    limit: int = MAX_ANALYZED_REPOS,
+    limit: int | None = None,
     deadline: float | None = None,
 ) -> dict[str, Any]:
-    """Sync and analyse public repositories.
+    """Sync every repository on the account, plus full evidence for a batch.
 
-    ``deadline`` is a ``time.monotonic()`` value: work that would exceed it is
-    skipped so an interactive request (onboarding) cannot hang on GitHub.
+    Pass 1 catalogues *all* repositories from the listing payload (name,
+    description, language, stars, dates). Pass 2 fetches the expensive evidence
+    (README, dependency files, file tree, counters) for repositories that do not
+    have it yet, bounded by ``limit`` and ``deadline`` so an interactive request
+    (onboarding) cannot hang on GitHub. ``deadline`` is ``time.monotonic()``.
     """
     token = decrypt_secret(account.access_token_encrypted)
-    stats = {"fetched": 0, "created": 0, "updated": 0, "analyzed": 0, "errors": [], "truncated": False}
+    detail_limit = limit or (MAX_DETAIL_REPOS if token else DETAIL_LIMIT_WITHOUT_TOKEN)
+    stats: dict[str, Any] = {
+        "fetched": 0,
+        "total": 0,
+        "created": 0,
+        "updated": 0,
+        "detail_synced": 0,
+        "detail_pending": 0,
+        "analyzed": 0,
+        "errors": [],
+        "truncated": False,
+    }
     with GitHubClient(token) as client:
         try:
             repos = client.list_repos(account.login if not token else None)
@@ -333,9 +360,7 @@ def sync_repositories(
             raise
         stats["fetched"] = len(repos)
         repos.sort(key=lambda r: (r.get("stargazers_count", 0), r.get("pushed_at") or ""), reverse=True)
-        original = [r for r in repos if not r.get("fork")]
-        forked = [r for r in repos if r.get("fork")]
-        selected = original[:limit] + forked[: max(2, limit // 3)]
+        selected = repos
 
         for repo_data in selected:
             if deadline is not None and time.monotonic() > deadline:
@@ -351,46 +376,37 @@ def sync_repositories(
                 ).scalar_one_or_none()
                 repo = existing or Repository(github_account_id=account.id, repo_id=str(repo_data.get("id")))
                 _apply_repo_metadata(repo, repo_data, account.login)
-
-                langs = client.languages(full_name)
-                repo.languages = {k: int(v) for k, v in (langs or {}).items()}
-                if not repo.language and repo.languages:
-                    repo.language = max(repo.languages, key=repo.languages.get)
-                repo.readme_excerpt = client.readme(full_name)
-                repo.structure = client.root_tree(full_name)
-
-                deps: list[str] = []
-                for dep_file in DEP_FILES:
-                    if dep_file in (repo.structure or []):
-                        content = client.file_text(full_name, dep_file)
-                        if content:
-                            deps.extend(parse_dependencies(dep_file, content))
-                repo.dependencies = list(dict.fromkeys(deps))[:60]
-
-                repo.releases = client.releases(full_name)
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is None or remaining > 8:
-                    repo.pr_count = client.paginated_count(f"/repos/{full_name}/pulls", {"state": "all"})
-                    repo.issue_count = client.paginated_count(f"/repos/{full_name}/issues", {"state": "all"})
-                    repo.commit_count = client.paginated_count(f"/repos/{full_name}/commits")
-                    if not repo.is_fork:
-                        repo.user_commit_count = client.user_commit_count(full_name, account.login)
-                else:
-                    stats["truncated"] = True
-                repo.evidence = {
-                    "languages_api": list((langs or {}).keys()),
-                    "structure_sampled": len(repo.structure or []),
-                    "dependency_files_found": [f for f in DEP_FILES if f in (repo.structure or [])],
-                    "readme_present": bool(repo.readme_excerpt),
-                    "secret_files_skipped": True,
-                    "synced_at": datetime.now(timezone.utc).isoformat(),
-                }
+                metadata = dict(repo.evidence or {})
+                metadata["metadata_synced_at"] = datetime.now(timezone.utc).isoformat()
+                repo.evidence = metadata
                 if existing:
                     stats["updated"] += 1
                 else:
                     db.add(repo)
                     stats["created"] += 1
                 db.flush()
+
+                # Full evidence costs several API calls per repository, so it runs
+                # for a bounded batch per sync; the rest stay catalogued until the
+                # next sync picks them up.
+                if repo.is_excluded or not needs_detail(repo):
+                    continue
+                if stats["detail_synced"] >= detail_limit:
+                    continue
+                if deadline is not None and deadline - time.monotonic() < 6:
+                    stats["truncated"] = True
+                    break
+                try:
+                    detail = _sync_repo_detail(client, repo, account.login, deadline)
+                except GitHubError as exc:
+                    stats["errors"].append(f"{full_name}: {str(exc)[:200]}")
+                    if "rate limit" in str(exc).lower():
+                        stats["truncated"] = True
+                        break
+                    continue
+                stats["detail_synced"] += 1
+                if detail.get("truncated"):
+                    stats["truncated"] = True
             except GitHubError as exc:
                 stats["errors"].append(f"{repo_data.get('full_name')}: {str(exc)[:200]}")
                 continue
@@ -399,11 +415,82 @@ def sync_repositories(
                 stats["errors"].append(f"{repo_data.get('full_name')}: {str(exc)[:200]}")
                 continue
 
+        db.flush()
+        stats["total"] = len(selected)
+        stored = db.execute(
+            select(Repository).where(Repository.github_account_id == account.id)
+        ).scalars().all()
+        stats["detail_pending"] = len(
+            [r for r in stored if not r.is_excluded and needs_detail(r)]
+        )
         account.last_synced_at = datetime.now(timezone.utc)
         account.sync_status = "ok" if not stats["errors"] else "partial"
         account.sync_error = "; ".join(stats["errors"][:3])[:1000]
         db.flush()
     return stats
+
+
+def needs_detail(repo: Repository) -> bool:
+    """Whether full evidence should be (re)fetched for this repository."""
+    evidence = repo.evidence or {}
+    stamp = evidence.get("detail_synced_at")
+    if not stamp:
+        # Rows synced before detail tracking already hold their evidence.
+        return not (repo.readme_excerpt or repo.structure or repo.dependencies)
+    try:
+        synced = ensure_utc(datetime.fromisoformat(str(stamp).replace("Z", "+00:00")))
+    except (TypeError, ValueError):
+        return True
+    age = (datetime.now(timezone.utc) - synced).total_seconds() if synced else 0
+    return age > DETAIL_REFRESH_HOURS * 3600
+
+
+def _sync_repo_detail(
+    client: GitHubClient,
+    repo: Repository,
+    login: str,
+    deadline: float | None,
+) -> dict[str, Any]:
+    """Fetch README, languages, dependency files, tree and counters for one repo."""
+    full_name = repo.full_name
+    langs = client.languages(full_name)
+    repo.languages = {k: int(v) for k, v in (langs or {}).items()}
+    if not repo.language and repo.languages:
+        repo.language = max(repo.languages, key=repo.languages.get)
+    repo.readme_excerpt = client.readme(full_name)
+    repo.structure = client.root_tree(full_name)
+
+    deps: list[str] = []
+    for dep_file in DEP_FILES:
+        if dep_file in (repo.structure or []):
+            content = client.file_text(full_name, dep_file)
+            if content:
+                deps.extend(parse_dependencies(dep_file, content))
+    repo.dependencies = list(dict.fromkeys(deps))[:60]
+    repo.releases = client.releases(full_name)
+
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 8:
+        return {"truncated": True}
+    repo.pr_count = client.paginated_count(f"/repos/{full_name}/pulls", {"state": "all"})
+    repo.issue_count = client.paginated_count(f"/repos/{full_name}/issues", {"state": "all"})
+    repo.commit_count = client.paginated_count(f"/repos/{full_name}/commits")
+    if not repo.is_fork:
+        repo.user_commit_count = client.user_commit_count(full_name, login)
+
+    evidence = dict(repo.evidence or {})
+    evidence.update(
+        {
+            "languages_api": list((langs or {}).keys()),
+            "structure_sampled": len(repo.structure or []),
+            "dependency_files_found": [f for f in DEP_FILES if f in (repo.structure or [])],
+            "readme_present": bool(repo.readme_excerpt),
+            "secret_files_skipped": True,
+            "detail_synced_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    repo.evidence = evidence
+    return {"ok": True}
 
 
 def _apply_repo_metadata(repo: Repository, data: dict[str, Any], login: str) -> None:
@@ -609,11 +696,17 @@ def analyze_repository(db: Session, repo: Repository, profile: CandidateProfile 
     return intel
 
 
-def analyze_all_repositories(db: Session, account: GitHubAccount, profile: CandidateProfile) -> dict[str, Any]:
+def analyze_all_repositories(
+    db: Session,
+    account: GitHubAccount,
+    profile: CandidateProfile,
+    limit: int = MAX_ANALYZED_REPOS,
+) -> dict[str, Any]:
     stats = {"analyzed": 0, "failed": 0}
-    repos = list(account.repositories)
+    # Only repositories whose evidence has been fetched can be analysed honestly.
+    repos = [r for r in account.repositories if not r.is_excluded and not needs_detail(r)]
     repos.sort(key=lambda r: ((r.stars or 0), utc_or_min(r.last_pushed_at)), reverse=True)
-    for repo in repos[:MAX_ANALYZED_REPOS]:
+    for repo in repos[:limit]:
         try:
             analyze_repository(db, repo, profile)
             stats["analyzed"] += 1

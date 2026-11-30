@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -12,13 +13,14 @@ from app.core.deps import get_current_user
 from app.core.security import create_oauth_state, encrypt_secret, verify_oauth_state
 from app.core.timeutils import iso_or_none
 from app.db.session import get_db
-from app.models import GitHubAccount, User
+from app.models import GitHubAccount, Repository, User
 from app.services import audit
 from app.services.github_service import (
     GitHubClient,
     GitHubError,
     analyze_all_repositories,
     build_authorize_url,
+    needs_detail,
     connect_account,
     exchange_code,
     sync_repositories,
@@ -46,7 +48,14 @@ def github_status(user: User = Depends(get_current_user)):
         "public_mode": bool(account and not account.access_token_encrypted),
         "last_synced_at": iso_or_none(account.last_synced_at) if account else None,
         "sync_status": account.sync_status if account else "never",
-        "repositories": len(account.repositories) if account else 0,
+        "repositories": len([r for r in account.repositories if not r.is_excluded]) if account else 0,
+        "repositories_total": len(account.repositories) if account else 0,
+        "repositories_excluded": len([r for r in account.repositories if r.is_excluded]) if account else 0,
+        "detail_pending": (
+            len([r for r in account.repositories if not r.is_excluded and needs_detail(r)])
+            if account
+            else 0
+        ),
         "instructions": (
             "Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to enable the OAuth button. "
             "Without them you can still connect a public username (read-only public data)."
@@ -197,7 +206,92 @@ def connect_public(
 
 @router.get("/repositories")
 def list_repositories(user: User = Depends(get_current_user)):
-    return github_out(user.github_account)
+    """Every synced repository, including ones the user removed from their portfolio."""
+    data = github_out(user.github_account, include_excluded=True)
+    # The catalogue list stays compact: evidence blobs are served per project.
+    for repo in data["repositories"]:
+        for key in ("readme_excerpt", "structure", "dependencies", "intelligence"):
+            repo.pop(key, None)
+    if data.get("account"):
+        data["summary"] = _repo_summary(user.github_account)
+    return data
+
+
+@router.post("/repositories/{repository_id}/exclude")
+def exclude_repository(
+    repository_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a repository from the portfolio (it stays in the catalogue)."""
+    return _set_repository_excluded(db, user, repository_id, True)
+
+
+@router.post("/repositories/{repository_id}/include")
+def include_repository(
+    repository_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Restore a previously removed repository to the portfolio."""
+    return _set_repository_excluded(db, user, repository_id, False)
+
+
+def _repo_summary(account: GitHubAccount) -> dict[str, int]:
+    repos = list(account.repositories)
+    return {
+        "total": len(repos),
+        "included": len([r for r in repos if not r.is_excluded]),
+        "excluded": len([r for r in repos if r.is_excluded]),
+        "analyzed": len([r for r in repos if not r.is_excluded and r.intelligence is not None]),
+    }
+
+
+def _set_repository_excluded(
+    db: Session, user: User, repository_id: str, excluded: bool
+) -> dict:
+    account = user.github_account
+    if account is None:
+        raise HTTPException(status_code=400, detail="GitHub is not connected")
+    repo = db.execute(
+        select(Repository).where(
+            Repository.id == repository_id,
+            Repository.github_account_id == account.id,
+        )
+    ).scalar_one_or_none()
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if repo.is_excluded != excluded:
+        repo.is_excluded = excluded
+        repo.excluded_at = datetime.now(timezone.utc) if excluded else None
+        audit.log_event(
+            db,
+            user.id,
+            "github.repo_exclude" if excluded else "github.repo_include",
+            "repository",
+            repo.id,
+            meta={"full_name": repo.full_name},
+        )
+        profile = get_or_create_profile(db, user)
+        profile.profile_completeness = compute_completeness(profile)
+        refresh_embedding(db, profile)
+        rebuild_profile_analysis(db, profile, force_llm=False)
+        db.commit()
+        try:
+            recalculate_for_user(db, user, company_limit=60)
+            db.commit()
+        except Exception:
+            db.rollback()
+        db.refresh(user)
+    return {
+        "repository": repo_out(repo, include_intel=False),
+        "summary": _repo_summary(account),
+        "message": (
+            f"{repo.name} removed from your portfolio evidence"
+            if excluded
+            else f"{repo.name} restored to your portfolio evidence"
+        ),
+    }
 
 
 @router.get("/analysis")
@@ -206,7 +300,8 @@ def github_analysis(user: User = Depends(get_current_user), db: Session = Depend
     if account is None:
         return {"connected": False, "projects": [], "summary": {}}
     profile = get_or_create_profile(db, user)
-    repos = list(account.repositories)
+    all_repos = list(account.repositories)
+    repos = [r for r in all_repos if not r.is_excluded]
     analysed = [r for r in repos if r.intelligence is not None]
     skills = detect_skills_from_github(db, profile)
     db.commit()
@@ -220,6 +315,8 @@ def github_analysis(user: User = Depends(get_current_user), db: Session = Depend
         },
         "summary": {
             "repositories": len(repos),
+            "repositories_total": len(all_repos),
+            "excluded": len(all_repos) - len(repos),
             "analyzed": len(analysed),
             "original": len([r for r in repos if not r.is_fork]),
             "forks": len([r for r in repos if r.is_fork]),

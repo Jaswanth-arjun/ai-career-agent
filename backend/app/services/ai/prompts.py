@@ -114,8 +114,16 @@ EMAIL_SCHEMA = """{
 
 FOUNDER_SYSTEM = f"""You extract people and public contact details from company website text.
 Only return a person if the text explicitly ties them to the company with a name and a role.
-Only return an email if it appears verbatim in the supplied text. Never construct or guess an address.
-Return STRICT JSON only.
+Return EVERY person listed under founder, leadership, management, team or people headings,
+including co-founders — do not stop after the first person. Keep each person's name exactly
+as written, including accents, middle initials and quoted nicknames.
+Classify by the role text: founders are Founder; CEOs/CTOs/COOs/CFOs and other executives are
+Executives; advisors, board members, investors and partners are Advisors/Investors. Never turn
+an advisor, investor or customer testimonial into a founder. Never merge two people into one entry.
+Put the exact role title in `designation` (for example "Founder/CEO" or "Chief Engineer, Platforms");
+do not replace it with a generic class label such as "Executive".
+Only return an email if it appears verbatim beside that person in the supplied text. Never construct
+or guess an address. Return STRICT JSON only.
 
 {UNTRUSTED_NOTICE}"""
 

@@ -52,6 +52,11 @@ class LinkedInRequest(BaseModel):
     linkedin_url: str = Field(min_length=8, max_length=500)
 
 
+class LinkedInTextRequest(BaseModel):
+    text: str = Field(min_length=20, max_length=200_000)
+    linkedin_url: str | None = Field(default=None, max_length=500)
+
+
 class ManualProfileRequest(BaseModel):
     full_name: str = Field(min_length=1, max_length=200)
     headline: str = Field(default="", max_length=400)

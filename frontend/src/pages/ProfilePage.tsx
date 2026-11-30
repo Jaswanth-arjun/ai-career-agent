@@ -3,6 +3,8 @@ import {
   BadgeCheck,
   BookOpen,
   Briefcase,
+  ClipboardPaste,
+  FileArchive,
   FileUp,
   Github,
   Linkedin,
@@ -24,6 +26,7 @@ import {
   CardTitle,
   ErrorState,
   Field,
+  Modal,
   PageHeader,
   Progress,
   Skeleton,
@@ -50,8 +53,11 @@ export default function ProfilePage() {
     remote_only: false,
   });
   const [linkedinUrl, setLinkedinUrl] = useState("");
+  const [linkedinPasteOpen, setLinkedinPasteOpen] = useState(false);
+  const [linkedinPasteText, setLinkedinPasteText] = useState("");
   const resumeRef = useRef<HTMLInputElement>(null);
   const linkedinRef = useRef<HTMLInputElement>(null);
+  const linkedinExportRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!data) return;
@@ -186,6 +192,52 @@ export default function ProfilePage() {
     } finally {
       setSaving("");
       if (linkedinRef.current) linkedinRef.current.value = "";
+    }
+  };
+
+  const uploadLinkedinExport = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSaving("linkedin-export");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      if (linkedinUrl.trim()) fd.append("linkedin_url", linkedinUrl.trim());
+      const res = await api.post("/profile/linkedin/export", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const c = res.data.counts || {};
+      toast.success(
+        `LinkedIn data export parsed: ${c.experiences || 0} roles, ${c.education || 0} education entries, ${c.skills || 0} skills, ${c.certifications || 0} certifications.`,
+      );
+      await reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving("");
+      if (linkedinExportRef.current) linkedinExportRef.current.value = "";
+    }
+  };
+
+  const importLinkedinText = async () => {
+    if (linkedinPasteText.trim().length < 60) {
+      toast.error("Paste the full profile text first — name, headline, about, experience, education and skills.");
+      return;
+    }
+    setSaving("linkedin-text");
+    try {
+      const res = await post<any>("/profile/linkedin/text", {
+        text: linkedinPasteText,
+        linkedin_url: linkedinUrl || undefined,
+      });
+      toast.success(`LinkedIn profile text parsed (${res.ai_mode} mode)`);
+      setLinkedinPasteOpen(false);
+      setLinkedinPasteText("");
+      await reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving("");
     }
   };
 
@@ -432,7 +484,7 @@ export default function ProfilePage() {
           <Card>
             <CardTitle>LinkedIn</CardTitle>
             <form onSubmit={saveLinkedin} className="space-y-3">
-              <Field label="Profile URL" hint="We only probe the public page. Full details come from your PDF export.">
+              <Field label="Profile URL" hint="Saved as your identity link. LinkedIn blocks automated page scans, so use the full-data import below.">
                 <input
                   className="input"
                   value={linkedinUrl}
@@ -444,17 +496,55 @@ export default function ProfilePage() {
                 <Button type="submit" variant="secondary" icon={Linkedin} loading={saving === "linkedin"}>
                   Save URL
                 </Button>
-                <input ref={linkedinRef} type="file" accept=".pdf" className="hidden" onChange={uploadLinkedinPdf} />
+                <input
+                  ref={linkedinExportRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  className="hidden"
+                  onChange={uploadLinkedinExport}
+                />
+                <Button
+                  type="button"
+                  icon={FileArchive}
+                  onClick={() => linkedinExportRef.current?.click()}
+                  loading={saving === "linkedin-export"}
+                >
+                  Import data export (.zip)
+                </Button>
                 <Button
                   type="button"
                   variant="outline"
-                  icon={FileUp}
-                  onClick={() => linkedinRef.current?.click()}
-                  loading={saving === "linkedin-pdf"}
+                  icon={ClipboardPaste}
+                  onClick={() => setLinkedinPasteOpen(true)}
                 >
-                  Upload PDF export
+                  Paste profile text
                 </Button>
               </div>
+              <p className="rounded-lg border border-brand-500/25 bg-brand-500/10 px-3 py-2 text-[11px] leading-relaxed text-brand-100">
+                LinkedIn returns an access-control response to server-side visits (HTTP 999), so the URL alone
+                cannot be scanned. The <strong>data export ZIP</strong> gives the full record — every role with
+                its description, education, complete skills, certifications, languages and honours — far more
+                than the PDF. Download it from{" "}
+                <a
+                  href="https://www.linkedin.com/mypreferences/d/download-my-data"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline hover:text-white"
+                >
+                  LinkedIn → Settings → Data privacy → Get a copy of your data
+                </a>
+                .
+              </p>
+              <input ref={linkedinRef} type="file" accept=".pdf" className="hidden" onChange={uploadLinkedinPdf} />
+              <Button
+                type="button"
+                variant="ghost"
+                icon={FileUp}
+                onClick={() => linkedinRef.current?.click()}
+                loading={saving === "linkedin-pdf"}
+              >
+                Or upload the PDF export
+              </Button>
             </form>
           </Card>
         </div>
@@ -539,6 +629,40 @@ export default function ProfilePage() {
           )}
         </div>
       )}
+
+      <Modal
+        open={linkedinPasteOpen}
+        title="Paste LinkedIn profile text"
+        onClose={() => setLinkedinPasteOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setLinkedinPasteOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={importLinkedinText} loading={saving === "linkedin-text"}>
+              Parse profile text
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-slate-400">
+            Open your LinkedIn profile in your own browser, select the whole page (<kbd>Ctrl</kbd>+
+            <kbd>A</kbd>), copy it (<kbd>Ctrl</kbd>+<kbd>C</kbd>) and paste it below. This uses your own
+            signed-in session — the app never scrapes LinkedIn.
+          </p>
+          <textarea
+            className="input min-h-[240px] text-xs"
+            value={linkedinPasteText}
+            onChange={(e) => setLinkedinPasteText(e.target.value)}
+            placeholder="Paste the full profile text here…"
+          />
+          <p className="text-[11px] text-slate-500">
+            Include headline, About, Experience, Education and Skills for the best extraction. You can also
+            upload the official data export ZIP instead.
+          </p>
+        </div>
+      </Modal>
     </div>
   );
 }

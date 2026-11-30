@@ -453,16 +453,67 @@ def test_existing_founder_is_kept_when_page_still_names_them(db, monkeypatch):
     assert result["created"] == 0
 
 
-def test_existing_founder_is_removed_when_evidence_disappears(db, monkeypatch):
-    """When the page no longer names the person, the pipeline-owned row goes."""
+def test_existing_founder_is_kept_when_evidence_disappears(db, monkeypatch):
+    """A later pass that cannot re-fetch the team page must not delete a verified founder.
+
+    One missing fetch/extraction is a recall miss, not evidence that the person
+    stopped being a founder. Only contradicting evidence may remove the row.
+    """
     company = _company(db)
     _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/team": TEAM_HTML})
     founders_mod.discover_founders(db, company, force=True)
     db.commit()
-    assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 1
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+    first_verified_at = founder.last_verified_at
 
     # The team page is gone and the homepage no longer mentions Jane Doe.
     _mock_http(monkeypatch, {company.website: HOME_HTML})
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    rows = db.query(Founder).filter(Founder.startup_id == company.id).all()
+    assert [f.name for f in rows] == ["Jane Doe"]
+    assert rows[0].last_verified_at == first_verified_at
+    assert "Retained across a discovery miss" in rows[0].research_notes
+    assert company.founder_discovery_status == "VERIFIED"
+
+
+def test_verified_founder_is_kept_when_no_page_can_be_fetched(db, monkeypatch):
+    """A total fetch failure must not erase prior verified founders."""
+    company = _company(db)
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/team": TEAM_HTML})
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+    founder_id = db.query(Founder).filter(Founder.startup_id == company.id).one().id
+
+    def all_fail(url, timeout=None, headers=None, with_status=False):  # noqa: ANN001, ARG001
+        raise RuntimeError("503 upstream unavailable")
+
+    monkeypatch.setattr(founders_mod, "http_get_text", all_fail)
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    rows = db.query(Founder).filter(Founder.startup_id == company.id).all()
+    assert [f.id for f in rows] == [founder_id]
+    assert result["status"] == "VERIFIED"
+    assert "retained" in (company.verification_notes or "").lower()
+
+
+def test_contradicted_testimonial_row_is_still_pruned(db, monkeypatch):
+    """Retention is not a licence to keep a person the page positively contradicts."""
+    company = _company(db)
+    _mock_http(monkeypatch, {company.website: HOME_HTML, f"{company.website}/team": TEAM_HTML})
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+
+    # Same person now appears only as a customer of another company.
+    page = HOME_HTML.replace(
+        "</body>",
+        "<blockquote>Acme changed how we work.</blockquote>"
+        "<p>Jane Doe</p><p>Cofounder · OtherCo</p></body>",
+    )
+    _mock_http(monkeypatch, {company.website: page})
     founders_mod.discover_founders(db, company, force=True)
     db.commit()
 

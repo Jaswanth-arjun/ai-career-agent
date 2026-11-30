@@ -204,6 +204,112 @@ def test_linkedin_export_parsing_marks_source():
     assert {s["name"] for s in data["skills"]} >= {"Java", "Python", "React"}
 
 
+def _linkedin_export_zip() -> bytes:
+    import zipfile
+
+    files = {
+        "Profile.csv": (
+            "First Name,Last Name,Headline,Summary,Geo Location,Websites\n"
+            'Jaswanth,Nelluru,"Java Full Stack Developer","Builds REST APIs with Java, Spring Boot and React.",'
+            '"Hyderabad, Telangana, India","https://github.com/Jaswanth-arjun\nhttps://jaswanth.dev"\n'
+        ),
+        "Positions.csv": (
+            "Company Name,Title,Description,Location,Started On,Finished On\n"
+            'TechNova Solutions,Java Full Stack Developer Intern,"Built REST APIs with Spring Boot and Hibernate.\n'
+            'Implemented React dashboards.",Hyderabad,Jun 2025,Aug 2025\n'
+            "Acme Corp,Software Engineer,Maintained Python services.,Remote,Jan 2024,\n"
+        ),
+        "Education.csv": (
+            "School Name,Degree Name,Field Of Study,Start Date,End Date,Grade,Activities\n"
+            "NBKR Institute of Science and Technology,B.Tech,Computer Science and Engineering,2023,2027,,Coding club\n"
+        ),
+        "Skills.csv": "Name\nJava\nSpring Boot\nReact\nPython\n",
+        "Certifications.csv": "Name,Authority,Started On,Url\nAWS Cloud Practitioner Essentials,Amazon,Jan 2025,https://example.com/cert\n",
+        "Languages.csv": "Name,Proficiency\nTelugu,Native or bilingual proficiency\nEnglish,Professional working proficiency\n",
+        "Honors.csv": "Title,Issuer,Issue Date\nHackathon Winner,College,Mar 2025\n",
+        "Email Addresses.csv": "Email Address,Confirmed,Primary,Updated On\njaswanth@example.com,Yes,Yes,2025-01-01\n",
+        "PhoneNumbers.csv": "Number,Type,Primary\n+91 98765 43210,Mobile,Yes\n",
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, content in files.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+def test_linkedin_export_zip_parsing_extracts_full_profile():
+    from app.services.linkedin import parse_linkedin_export
+
+    data, mode, model = parse_linkedin_export("linkedin-export.zip", _linkedin_export_zip())
+    assert data["full_name"] == "Jaswanth Nelluru"
+    assert data["headline"] == "Java Full Stack Developer"
+    assert data["location"].startswith("Hyderabad")
+    assert data["email"] == "jaswanth@example.com"
+    assert data["phone"] == "+91 98765 43210"
+    assert data["graduation_year"] == 2027
+    assert data["years_experience"] > 0
+    assert data["source"] == "linkedin_export"
+    assert mode == "heuristic"
+    assert {s["name"] for s in data["skills"]} >= {"Java", "Spring Boot", "React", "Python"}
+    assert any(e["company"] == "TechNova Solutions" for e in data["experiences"])
+    assert any(e["is_current"] for e in data["experiences"])
+    assert data["education"][0]["institution"].startswith("NBKR")
+    assert data["certifications"][0]["issuer"] == "Amazon"
+    assert any("Telugu" in lang for lang in data["languages"])
+    assert any("Hackathon" in award for award in data["achievements"])
+
+
+def test_linkedin_export_endpoint_applies_profile(client, auth):
+    resp = client.post(
+        "/api/profile/linkedin/export",
+        headers=auth,
+        data={"linkedin_url": "linkedin.com/in/nelluru-jaswanth-a611ba2b3"},
+        files={"file": ("linkedin-export.zip", _linkedin_export_zip(), "application/zip")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["counts"]["experiences"] == 2
+    assert body["counts"]["skills"] >= 4
+    profile = body["profile"]
+    assert profile["full_name"] == "Jaswanth Nelluru"
+    assert profile["graduation_year"] == 2027
+    assert profile["linkedin_source"] == "data_export"
+    assert profile["linkedin_url"].startswith("https://www.linkedin.com/in/")
+    assert "linkedin_export" in profile["data_sources"]
+    assert any(e["company"] == "TechNova Solutions" for e in profile["experiences"])
+
+
+def test_linkedin_export_rejects_non_zip(client, auth):
+    resp = client.post(
+        "/api/profile/linkedin/export",
+        headers=auth,
+        files={"file": ("profile.csv", b"First Name,Last Name\nA,B\n", "text/csv")},
+    )
+    assert resp.status_code == 400
+
+
+def test_linkedin_text_endpoint_parses_pasted_profile(client, auth):
+    resp = client.post(
+        "/api/profile/linkedin/text",
+        headers=auth,
+        json={
+            "text": SAMPLE_RESUME,
+            "linkedin_url": "https://www.linkedin.com/in/nelluru-jaswanth-a611ba2b3",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    profile = resp.json()["profile"]
+    assert profile["full_name"] == "Nelluru Jaswanth"
+    assert profile["linkedin_source"] == "pasted_text"
+    assert "linkedin_text" in profile["data_sources"]
+    assert len(profile["skills"]) >= 4
+
+
+def test_linkedin_text_endpoint_rejects_thin_text(client, auth):
+    resp = client.post("/api/profile/linkedin/text", headers=auth, json={"text": "too short"})
+    assert resp.status_code == 422
+
+
 def test_profile_analysis_endpoint(client, auth):
     client.post("/api/profile/manual", json={"full_name": "Analysis Tester", "skills": ["React", "Python"]}, headers=auth)
     resp = client.get("/api/profile/analysis", headers=auth)

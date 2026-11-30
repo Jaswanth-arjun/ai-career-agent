@@ -6,6 +6,7 @@ engine and gives the LLM prompts clean, canonical input.
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import math
 import re
 import unicodedata
@@ -209,17 +210,14 @@ def strip_html(html: str) -> str:
         return ""
     text = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html)
     text = re.sub(r"(?i)<br\s*/?>", "\n", text)
-    text = re.sub(r"(?i)</(p|div|li|h[1-6]|tr)>", "\n", text)
+    text = re.sub(r"(?i)</(p|div|li|h[1-6]|tr|section|article|header|footer)>", "\n", text)
     text = re.sub(r"<[^>]+>", " ", text)
-    text = (
-        text.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", '"')
-        .replace("&#39;", "'")
-        .replace("&rsquo;", "'")
-    )
+    # Decode every HTML entity, including numeric forms (&#38;, &#x27;) that a
+    # hand-written replacement table misses. This is what makes "Founder &#38;
+    # CEO" and "Siping &#8220;Spin&#8221; Wang" readable before name matching.
+    text = html_lib.unescape(text)
+    # U+FFFD appears when a source page was decoded with the wrong charset.
+    text = text.replace("\ufffd", " ").replace("\u200b", "").replace("\u00a0", " ")
     return normalize_whitespace(text)
 
 

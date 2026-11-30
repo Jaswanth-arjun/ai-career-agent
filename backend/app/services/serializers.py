@@ -97,6 +97,7 @@ def profile_out(profile: CandidateProfile | None) -> dict[str, Any] | None:
         "location": profile.location,
         "country": profile.country,
         "linkedin_url": profile.linkedin_url,
+        "linkedin_source": profile.linkedin_source,
         "portfolio_url": profile.portfolio_url,
         "public_email": profile.public_email,
         "phone": profile.phone,
@@ -212,15 +213,19 @@ def repo_out(repo: Repository, include_intel: bool = True) -> dict[str, Any]:
         "readme_excerpt": repo.readme_excerpt,
         "ownership_type": repo.ownership_type,
         "analysis_status": repo.analysis_status,
+        "is_excluded": bool(repo.is_excluded),
+        "excluded_at": iso(repo.excluded_at),
+        "detail_synced": bool((repo.evidence or {}).get("detail_synced_at")),
         "last_pushed_at": iso(repo.last_pushed_at),
         "analyzed_at": iso(repo.analyzed_at),
         "intelligence": project_intel_out(repo.intelligence) if include_intel else None,
     }
 
 
-def github_out(account: GitHubAccount | None) -> dict[str, Any]:
+def github_out(account: GitHubAccount | None, include_excluded: bool = False) -> dict[str, Any]:
     if account is None:
         return {"connected": False, "account": None, "repositories": []}
+    repositories = [r for r in account.repositories if include_excluded or not r.is_excluded]
     return {
         "connected": True,
         "account": {
@@ -239,7 +244,10 @@ def github_out(account: GitHubAccount | None) -> dict[str, Any]:
             "sync_status": account.sync_status,
             "sync_error": account.sync_error,
         },
-        "repositories": [repo_out(r) for r in sorted(account.repositories, key=lambda r: (r.stars or 0, utc_or_min(r.last_pushed_at)), reverse=True)],
+        "repositories": [
+            repo_out(r)
+            for r in sorted(repositories, key=lambda r: (r.stars or 0, utc_or_min(r.last_pushed_at)), reverse=True)
+        ],
     }
 
 

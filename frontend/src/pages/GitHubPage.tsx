@@ -3,10 +3,13 @@ import { useSearchParams } from "react-router-dom";
 import {
   BadgeCheck,
   ExternalLink,
+  Eye,
+  EyeOff,
   Github,
   Info,
   Link2,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Star,
@@ -36,14 +39,31 @@ export default function GitHubPage() {
   const [params] = useSearchParams();
   const status = useApi<any>(() => get("/github/status"), []);
   const analysis = useApi<any>(() => get("/github/analysis"), []);
+  const repositories = useApi<any>(() => get("/github/repositories"), []);
   const [username, setUsername] = useState("");
   const [busy, setBusy] = useState("");
+  const [repoBusy, setRepoBusy] = useState("");
+  const [showExcluded, setShowExcluded] = useState(false);
 
   if (params.get("connected")) {
     // one-shot toast handled visually below; avoid re-firing
   }
 
   const anyData = status.data || analysis.data;
+
+  const toggleRepo = async (repo: any) => {
+    setRepoBusy(repo.id);
+    try {
+      const action = repo.is_excluded ? "include" : "exclude";
+      const res = await post<any>(`/github/repositories/${repo.id}/${action}`);
+      toast.success(res.message);
+      await Promise.all([repositories.reload(), analysis.reload(), status.reload()]);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setRepoBusy("");
+    }
+  };
 
   const connectPublic = async (e: FormEvent) => {
     e.preventDefault();
@@ -53,7 +73,7 @@ export default function GitHubPage() {
       const res = await post<any>("/github/public", { username: username.trim() });
       toast.success(res.message);
       setUsername("");
-      await Promise.all([status.reload(), analysis.reload()]);
+      await Promise.all([status.reload(), analysis.reload(), repositories.reload()]);
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -76,8 +96,13 @@ export default function GitHubPage() {
     setBusy("sync");
     try {
       const res = await post<any>("/github/sync");
-      toast.success(`Synced ${res.sync?.fetched ?? 0} repositories and analysed ${res.analysis?.analyzed ?? 0}.`);
-      await Promise.all([status.reload(), analysis.reload()]);
+      const detail = res.sync?.detail_synced ?? 0;
+      const pending = res.sync?.detail_pending ?? 0;
+      toast.success(
+        `Synced ${res.sync?.fetched ?? 0} repositories, added evidence for ${detail}, analysed ${res.analysis?.analyzed ?? 0}.` +
+          (pending > 0 ? ` ${pending} waiting for a next sync.` : ""),
+      );
+      await Promise.all([status.reload(), analysis.reload(), repositories.reload()]);
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -91,7 +116,7 @@ export default function GitHubPage() {
     try {
       await del("/github/disconnect");
       toast.info("GitHub disconnected and repository data removed");
-      await Promise.all([status.reload(), analysis.reload()]);
+      await Promise.all([status.reload(), analysis.reload(), repositories.reload()]);
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -115,6 +140,9 @@ export default function GitHubPage() {
   const connected = Boolean(status.data?.connected || analysis.data?.connected);
   const summary = analysis.data?.summary || {};
   const projects: any[] = analysis.data?.projects || [];
+  const allRepos: any[] = repositories.data?.repositories || [];
+  const excludedCount = allRepos.filter((r) => r.is_excluded).length;
+  const shownRepos = allRepos.filter((r) => showExcluded || !r.is_excluded);
 
   return (
     <div className="space-y-6">
@@ -221,6 +249,87 @@ export default function GitHubPage() {
           </Card>
 
           <Card>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>All repositories</CardTitle>
+                <p className="text-xs text-slate-500">
+                  {allRepos.length} synced · {allRepos.length - excludedCount} in your portfolio
+                  {excludedCount > 0 ? ` · ${excludedCount} removed` : ""}
+                </p>
+              </div>
+              {(excludedCount > 0 || showExcluded) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={showExcluded ? EyeOff : Eye}
+                  onClick={() => setShowExcluded((v) => !v)}
+                >
+                  {showExcluded ? "Hide removed" : `Show removed (${excludedCount})`}
+                </Button>
+              )}
+            </div>
+            {allRepos.length === 0 ? (
+              <EmptyState
+                icon={Github}
+                title="No repositories imported yet"
+                description="Sync to catalogue every public repository on the account."
+                action={
+                  <Button size="sm" icon={RefreshCw} onClick={sync} loading={busy === "sync"}>
+                    Sync now
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="mt-4 max-h-[420px] divide-y divide-ink-700/50 overflow-y-auto rounded-xl border border-ink-700/60">
+                {shownRepos.map((repo) => (
+                  <div
+                    key={repo.id}
+                    className={cn("flex items-center gap-3 px-3 py-2", repo.is_excluded && "opacity-60")}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <a
+                        href={repo.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1.5 truncate text-xs font-medium text-slate-100 hover:text-brand-300"
+                      >
+                        {repo.name}
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                      <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                        <span>{repo.language || "—"}</span>
+                        <span className="flex items-center gap-0.5">
+                          <Star className="h-3 w-3" /> {repo.stars}
+                        </span>
+                        <span>
+                          {repo.analysis_status === "analyzed"
+                            ? "Analysed"
+                            : repo.detail_synced
+                              ? "Evidence synced"
+                              : "Metadata only"}
+                        </span>
+                        {repo.is_fork && <span className="text-amber-400">fork</span>}
+                        {repo.is_archived && <span>archived</span>}
+                        {repo.is_excluded && <span className="text-rose-300">removed</span>}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={repo.is_excluded ? "secondary" : "ghost"}
+                      icon={repo.is_excluded ? RotateCcw : Trash2}
+                      loading={repoBusy === repo.id}
+                      onClick={() => toggleRepo(repo)}
+                      title={repo.is_excluded ? "Restore to portfolio" : "Remove from portfolio"}
+                    >
+                      {repo.is_excluded ? "Restore" : "Remove"}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card>
             <CardTitle>Project analysis</CardTitle>
             {projects.length === 0 ? (
               <EmptyState
@@ -317,7 +426,7 @@ export default function GitHubPage() {
   );
 }
 
-function MiniStat({ label, value }: { label: string; value: number }) {
+function MiniStat({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="rounded-xl bg-ink-800/60 px-3 py-2">
       <p className="text-lg font-bold text-slate-100">{value}</p>

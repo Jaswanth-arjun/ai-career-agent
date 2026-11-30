@@ -73,6 +73,10 @@ class Repository(Base, UUIDMixin, TimestampMixin):
     owner_login: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     ownership_type: Mapped[str] = mapped_column(String(40), default="owner", nullable=False)
     last_pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Users choose which repositories belong to their portfolio; excluded ones are
+    # kept in the catalogue but never used as profile/project evidence.
+    is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    excluded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     analysis_status: Mapped[str] = mapped_column(String(40), default="pending", nullable=False)
     evidence: Mapped[dict | None] = mapped_column(JSONType(), nullable=True)

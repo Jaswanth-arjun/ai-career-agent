@@ -24,7 +24,8 @@ indicator rather than a probability of being hired.
   `NO_PUBLIC_OPENING_FOUND` or `VERIFICATION_REQUIRED` â€” separate from the
   per-job status, so a potential fit can never masquerade as a vacancy.
 - **Candidate intelligence** from resume PDF/DOCX/TXT, manual entry, LinkedIn PDF
-  exports (never scraping) and public GitHub repositories.
+  exports, the official LinkedIn data export ZIP or pasted profile text (never
+  scraping) and public GitHub repositories.
 - **Hybrid matching** â€” skills, project evidence, experience/eligibility, role,
   semantic similarity and location, with interpretable sub-scores and an
   explanation for every match.

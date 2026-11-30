@@ -1,89 +1,34 @@
 {
   "json": "D:\\ai-career-agent\\backend\\evidence\\founder_validation_20.json",
-  "checked_at": "2026-11-29T04:08:56.509953+00:00",
-  "expected": 21,
-  "found": 21,
+  "checked_at": "2026-11-29T14:51:13.285183+00:00",
+  "expected": 40,
+  "found": 40,
   "missing": [],
   "mismatched": [],
   "orphans": [],
   "persisted": true,
   "details": [
     {
-      "id": "14bfc27f-ec29-4771-8c15-f8ff5f2d69e2",
-      "name": "Bo Lu",
-      "startup_id": "cdd6fdbe-e204-460d-a6c5-8309c446f84d",
-      "startup_name": "FutureAdvisor",
-      "identity": "PARTIALLY_VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://www.ycombinator.com/companies/futureadvisor",
-      "last_verified_at": "2026-11-29T03:56:31.292411",
-      "created_at": "2026-11-29T03:56:31.280369"
-    },
-    {
-      "id": "18e001ae-c8a3-42de-b407-76e8a9c3a0a1",
-      "name": "Daniel Martinez",
-      "startup_id": "9e9f0f97-1a03-42bc-a9f4-d05716b782f5",
-      "startup_name": "Callbook AI",
-      "identity": "PARTIALLY_VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://www.ycombinator.com/companies/callbook-ai",
-      "last_verified_at": "2026-11-29T03:54:00.180561",
-      "created_at": "2026-11-28T15:11:00.940112"
-    },
-    {
-      "id": "1a530bb9-3e02-4c5d-9f80-b10eecd1a862",
-      "name": "Gr\u00e9goire Chomette",
-      "startup_id": "88eed6e8-6b89-4dd6-905e-299d90329771",
-      "startup_name": "AICE",
+      "id": "bceeb043-ff94-4d3c-a4ad-107e9bc57ba4",
+      "name": "Bingbin Yu",
+      "startup_id": "28d1f9be-f1a8-453c-911a-e89f780d5485",
+      "startup_name": "Aikido Technologies",
       "identity": "VERIFIED",
       "contact_status": "UNVERIFIED_EMAIL",
-      "evidence_url": "https://aicepower.com",
-      "last_verified_at": "2026-11-29T03:55:34.362494",
-      "created_at": "2026-11-28T11:58:20.442904"
+      "evidence_url": "https://www.aikidotechnologies.com/about",
+      "last_verified_at": "2026-11-29T20:13:39.209647+05:30",
+      "created_at": "2026-11-29T17:20:07.554763+05:30"
     },
     {
-      "id": "218286c7-a425-4d4e-943b-5767c48317e0",
-      "name": "Patrick Grady",
-      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
-      "startup_name": "TetraScience",
+      "id": "d5a76fe1-9ab9-49cf-acfe-6de9967eb35d",
+      "name": "Andre\u00ef KLOCHKO",
+      "startup_id": "6225992a-808b-449d-a78a-99b7e15d2ee6",
+      "startup_name": "Airthium",
       "identity": "VERIFIED",
-      "contact_status": "CONTACT_FORM_AVAILABLE",
-      "evidence_url": "https://www.tetrascience.com/company/about",
-      "last_verified_at": "2026-11-29T03:56:44.354030",
-      "created_at": "2026-11-29T03:56:44.346693"
-    },
-    {
-      "id": "265bff25-d9fa-4926-87e0-09fc69d9015c",
-      "name": "Igor Lebovic",
-      "startup_id": "18fd1988-c120-49f3-a14a-0700d1e309a9",
-      "startup_name": "AirPair",
-      "identity": "PARTIALLY_VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://www.ycombinator.com/companies/airpair",
-      "last_verified_at": "2026-11-29T03:53:32.071662",
-      "created_at": "2026-11-29T02:03:56.492109"
-    },
-    {
-      "id": "2c1938fc-c8e3-4ceb-8da9-2a13566fbb02",
-      "name": "Michel Tricot",
-      "startup_id": "d52a0713-9af1-49ed-a7f4-a885953fbea2",
-      "startup_name": "Airbyte",
-      "identity": "PARTIALLY_VERIFIED",
       "contact_status": "UNVERIFIED_EMAIL",
-      "evidence_url": "https://www.ycombinator.com/companies/airbyte",
-      "last_verified_at": "2026-11-29T03:55:18.291121",
-      "created_at": "2026-11-29T03:55:18.265849"
-    },
-    {
-      "id": "326bab75-876f-45fd-aa7f-3f5eee11ba55",
-      "name": "Nikita Ermoshkin",
-      "startup_id": "132b0384-e9ae-4513-9f3c-f7ec5f1003cc",
-      "startup_name": "Airhart Aeronautics",
-      "identity": "VERIFIED",
-      "contact_status": "CONTACT_FORM_AVAILABLE",
-      "evidence_url": "https://airhartaero.com/about",
-      "last_verified_at": "2026-11-29T03:52:28.406102",
-      "created_at": "2026-11-28T13:11:50.830977"
+      "evidence_url": "https://airthium.com/#team",
+      "last_verified_at": "2026-11-29T20:16:29.264158+05:30",
+      "created_at": "2026-11-29T17:47:57.472011+05:30"
     },
     {
       "id": "38ccb6d4-5dbf-4072-a4e8-1759a11559ba",
@@ -91,10 +36,32 @@
       "startup_id": "9e9f0f97-1a03-42bc-a9f4-d05716b782f5",
       "startup_name": "Callbook AI",
       "identity": "PARTIALLY_VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
+      "contact_status": "PROFILE_ONLY",
       "evidence_url": "https://www.ycombinator.com/companies/callbook-ai",
-      "last_verified_at": "2026-11-29T03:54:00.180561",
-      "created_at": "2026-11-28T15:11:00.937282"
+      "last_verified_at": "2026-11-29T20:11:45.886986+05:30",
+      "created_at": "2026-11-28T15:11:00.937282+05:30"
+    },
+    {
+      "id": "fb07c365-c814-41b6-93df-a0f65476b6be",
+      "name": "Maksim Ioffe",
+      "startup_id": "18fd1988-c120-49f3-a14a-0700d1e309a9",
+      "startup_name": "AirPair",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://www.ycombinator.com/companies/airpair",
+      "last_verified_at": "2026-11-29T20:10:58.114476+05:30",
+      "created_at": "2026-11-29T02:03:56.444683+05:30"
+    },
+    {
+      "id": "9297d4df-0df5-4652-8413-fe33c0c58baf",
+      "name": "James Orsillo",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/about",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T17:17:15.672659+05:30"
     },
     {
       "id": "40dfccd8-c156-4c94-88fe-3fbc8733a0df",
@@ -104,8 +71,8 @@
       "identity": "VERIFIED",
       "contact_status": "UNVERIFIED_EMAIL",
       "evidence_url": "https://aicepower.com",
-      "last_verified_at": "2026-11-29T03:55:34.362494",
-      "created_at": "2026-11-28T11:58:20.446173"
+      "last_verified_at": "2026-11-29T20:14:55.327319+05:30",
+      "created_at": "2026-11-28T11:58:20.446173+05:30"
     },
     {
       "id": "4b70cfcd-2812-46e1-930a-1edd5c151268",
@@ -115,96 +82,8 @@
       "identity": "PARTIALLY_VERIFIED",
       "contact_status": "UNVERIFIED_EMAIL",
       "evidence_url": "https://www.ycombinator.com/companies/munito-ai",
-      "last_verified_at": "2026-11-29T03:53:05.506312",
-      "created_at": "2026-11-29T02:06:08.181624"
-    },
-    {
-      "id": "57c28d3d-3076-4f0c-8961-4ad3641a3a29",
-      "name": "Franck LAHAYE",
-      "startup_id": "6225992a-808b-449d-a78a-99b7e15d2ee6",
-      "startup_name": "Airthium",
-      "identity": "VERIFIED",
-      "contact_status": "UNVERIFIED_EMAIL",
-      "evidence_url": "https://airthium.com/#team",
-      "last_verified_at": "2026-11-29T03:56:18.632341",
-      "created_at": "2026-11-28T13:10:18.712234"
-    },
-    {
-      "id": "59255944-45f5-4ea9-a7e7-394843a2c63e",
-      "name": "Alexandre Wayenberg",
-      "startup_id": "7d53d31d-1c5d-410d-a179-4e58d618c342",
-      "startup_name": "Shape (ShapeScale)",
-      "identity": "VERIFIED",
-      "contact_status": "CONTACT_FORM_AVAILABLE",
-      "evidence_url": "https://shapescale.com/company.html",
-      "last_verified_at": "2026-11-29T03:54:34.840351",
-      "created_at": "2026-11-29T03:54:34.815725"
-    },
-    {
-      "id": "617c0aeb-bccc-49ea-935f-0344a1d7516e",
-      "name": "Sam Kanner",
-      "startup_id": "28d1f9be-f1a8-453c-911a-e89f780d5485",
-      "startup_name": "Aikido Technologies",
-      "identity": "VERIFIED",
-      "contact_status": "UNVERIFIED_EMAIL",
-      "evidence_url": "https://www.aikidotechnologies.com/about",
-      "last_verified_at": "2026-11-29T03:55:01.248018",
-      "created_at": "2026-11-28T13:01:58.571366"
-    },
-    {
-      "id": "694331a0-1738-495a-bc32-9ffe5b471c49",
-      "name": "Jacob DeWitte",
-      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
-      "startup_name": "Oklo",
-      "identity": "VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://oklo.com/about/leadership",
-      "last_verified_at": "2026-11-29T03:57:09.529182",
-      "created_at": "2026-11-29T03:57:09.496440"
-    },
-    {
-      "id": "7231e7ba-c51b-4b5d-b4a9-4111f9199347",
-      "name": "Caroline DeWitte",
-      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
-      "startup_name": "Oklo",
-      "identity": "VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://oklo.com/about/leadership",
-      "last_verified_at": "2026-11-29T03:57:09.529182",
-      "created_at": "2026-11-29T03:57:09.516333"
-    },
-    {
-      "id": "a912e47b-b067-4e51-aa75-5131bb9bf213",
-      "name": "Andre\u00ef KLOCHKO",
-      "startup_id": "6225992a-808b-449d-a78a-99b7e15d2ee6",
-      "startup_name": "Airthium",
-      "identity": "VERIFIED",
-      "contact_status": "UNVERIFIED_EMAIL",
-      "evidence_url": "https://airthium.com/#team",
-      "last_verified_at": "2026-11-29T03:56:18.632341",
-      "created_at": "2026-11-28T13:10:18.705590"
-    },
-    {
-      "id": "ba702151-b37f-4ef0-8b9f-c18fffc5a2a0",
-      "name": "Martin Kessler",
-      "startup_id": "7d53d31d-1c5d-410d-a179-4e58d618c342",
-      "startup_name": "Shape (ShapeScale)",
-      "identity": "VERIFIED",
-      "contact_status": "CONTACT_FORM_AVAILABLE",
-      "evidence_url": "https://shapescale.com/company.html",
-      "last_verified_at": "2026-11-29T03:54:34.840351",
-      "created_at": "2026-11-29T03:54:34.827950"
-    },
-    {
-      "id": "d37d7b9b-c13c-476b-9a09-68588f7923b8",
-      "name": "Jonathon Kresner",
-      "startup_id": "18fd1988-c120-49f3-a14a-0700d1e309a9",
-      "startup_name": "AirPair",
-      "identity": "PARTIALLY_VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://www.ycombinator.com/companies/airpair",
-      "last_verified_at": "2026-11-29T03:53:32.071662",
-      "created_at": "2026-11-29T02:03:56.472415"
+      "last_verified_at": "2026-11-29T20:10:10.645558+05:30",
+      "created_at": "2026-11-29T02:06:08.181624+05:30"
     },
     {
       "id": "e05882d5-ef40-4847-a32c-5e95c98a6ad5",
@@ -214,8 +93,349 @@
       "identity": "VERIFIED",
       "contact_status": "CONTACT_NOT_FOUND",
       "evidence_url": "https://outschool.com/careers",
-      "last_verified_at": "2026-11-29T03:55:57.234681",
-      "created_at": "2026-11-29T03:55:57.221537"
+      "last_verified_at": "2026-11-29T20:15:43.574682+05:30",
+      "created_at": "2026-11-29T03:55:57.221537+05:30"
+    },
+    {
+      "id": "265bff25-d9fa-4926-87e0-09fc69d9015c",
+      "name": "Igor Lebovic",
+      "startup_id": "18fd1988-c120-49f3-a14a-0700d1e309a9",
+      "startup_name": "AirPair",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://www.ycombinator.com/companies/airpair",
+      "last_verified_at": "2026-11-29T20:10:58.114476+05:30",
+      "created_at": "2026-11-29T02:03:56.492109+05:30"
+    },
+    {
+      "id": "14bfc27f-ec29-4771-8c15-f8ff5f2d69e2",
+      "name": "Bo Lu",
+      "startup_id": "cdd6fdbe-e204-460d-a6c5-8309c446f84d",
+      "startup_name": "FutureAdvisor",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://www.ycombinator.com/companies/futureadvisor",
+      "last_verified_at": "2026-11-29T20:16:45.726838+05:30",
+      "created_at": "2026-11-29T03:56:31.280369+05:30"
+    },
+    {
+      "id": "ba702151-b37f-4ef0-8b9f-c18fffc5a2a0",
+      "name": "Martin Kessler",
+      "startup_id": "7d53d31d-1c5d-410d-a179-4e58d618c342",
+      "startup_name": "Shape (ShapeScale)",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://shapescale.com/company.html",
+      "last_verified_at": "2026-11-29T20:12:45.335792+05:30",
+      "created_at": "2026-11-29T03:54:34.827950+05:30"
+    },
+    {
+      "id": "585a35fe-6abd-4531-8f53-fd2b903337db",
+      "name": "Naveen Kondapalli",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/about",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T17:17:15.735878+05:30"
+    },
+    {
+      "id": "617c0aeb-bccc-49ea-935f-0344a1d7516e",
+      "name": "Sam Kanner",
+      "startup_id": "28d1f9be-f1a8-453c-911a-e89f780d5485",
+      "startup_name": "Aikido Technologies",
+      "identity": "VERIFIED",
+      "contact_status": "UNVERIFIED_EMAIL",
+      "evidence_url": "https://www.aikidotechnologies.com/about",
+      "last_verified_at": "2026-11-29T20:13:39.209647+05:30",
+      "created_at": "2026-11-28T13:01:58.571366+05:30"
+    },
+    {
+      "id": "694331a0-1738-495a-bc32-9ffe5b471c49",
+      "name": "Jacob DeWitte",
+      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
+      "startup_name": "Oklo",
+      "identity": "VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://oklo.com/about/leadership",
+      "last_verified_at": "2026-11-29T20:17:53.712612+05:30",
+      "created_at": "2026-11-29T03:57:09.496440+05:30"
+    },
+    {
+      "id": "981d1067-41e5-461b-aa89-b7ea81721e7b",
+      "name": "Patrick Grady",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/about",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T17:17:15.611249+05:30"
+    },
+    {
+      "id": "bb393592-d34c-4f6b-b8e9-74df75065e31",
+      "name": "Matt Studney",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/about",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T17:17:15.515824+05:30"
+    },
+    {
+      "id": "7231e7ba-c51b-4b5d-b4a9-4111f9199347",
+      "name": "Caroline DeWitte",
+      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
+      "startup_name": "Oklo",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_NOT_FOUND",
+      "evidence_url": "https://oklo.com/about/leadership",
+      "last_verified_at": "2026-11-29T20:17:53.712612+05:30",
+      "created_at": "2026-11-29T03:57:09.516333+05:30"
+    },
+    {
+      "id": "10c7357e-d5a2-4550-ac78-f97dea3a1511",
+      "name": "Bill Goodwin",
+      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
+      "startup_name": "Oklo",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_NOT_FOUND",
+      "evidence_url": "https://oklo.com/about/leadership",
+      "last_verified_at": "2026-11-29T20:17:53.712612+05:30",
+      "created_at": "2026-11-29T17:49:29.011397+05:30"
+    },
+    {
+      "id": "889f399e-2cb0-4441-8b85-0df69270bb4c",
+      "name": "Nate Thuli",
+      "startup_id": "132b0384-e9ae-4513-9f3c-f7ec5f1003cc",
+      "startup_name": "Airhart Aeronautics",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://airhartaero.com/about",
+      "last_verified_at": "2026-11-29T20:09:04.764185+05:30",
+      "created_at": "2026-11-29T17:40:10.621755+05:30"
+    },
+    {
+      "id": "8c7b22d8-e4fd-4191-8e59-dc5b59bccd3f",
+      "name": "Caroline Cochran",
+      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
+      "startup_name": "Oklo",
+      "identity": "VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://oklo.com/about/leadership",
+      "last_verified_at": "2026-11-29T20:17:53.712612+05:30",
+      "created_at": "2026-11-29T17:49:29.059402+05:30"
+    },
+    {
+      "id": "1fa836c1-e327-4eee-9677-ab576e7eb48c",
+      "name": "Lennert Jansen",
+      "startup_id": "b85cdc97-8a48-4a63-8a18-7471c6fe1502",
+      "startup_name": "Airweave",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.ycombinator.com/companies/airweave",
+      "last_verified_at": "2026-11-29T20:09:30.304910+05:30",
+      "created_at": "2026-11-29T17:40:37.922790+05:30"
+    },
+    {
+      "id": "092d0a77-de1c-4c05-9981-b8d0e7742f89",
+      "name": "Rauf Akdemir",
+      "startup_id": "b85cdc97-8a48-4a63-8a18-7471c6fe1502",
+      "startup_name": "Airweave",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.ycombinator.com/companies/airweave",
+      "last_verified_at": "2026-11-29T20:09:30.304910+05:30",
+      "created_at": "2026-11-29T17:40:37.979047+05:30"
+    },
+    {
+      "id": "d37d7b9b-c13c-476b-9a09-68588f7923b8",
+      "name": "Jonathon Kresner",
+      "startup_id": "18fd1988-c120-49f3-a14a-0700d1e309a9",
+      "startup_name": "AirPair",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://www.ycombinator.com/companies/airpair",
+      "last_verified_at": "2026-11-29T20:10:58.114476+05:30",
+      "created_at": "2026-11-29T02:03:56.472415+05:30"
+    },
+    {
+      "id": "59255944-45f5-4ea9-a7e7-394843a2c63e",
+      "name": "Alexandre Wayenberg",
+      "startup_id": "7d53d31d-1c5d-410d-a179-4e58d618c342",
+      "startup_name": "Shape (ShapeScale)",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://shapescale.com/company.html",
+      "last_verified_at": "2026-11-29T20:12:45.335792+05:30",
+      "created_at": "2026-11-29T03:54:34.815725+05:30"
+    },
+    {
+      "id": "c4de7738-5af0-41d0-93b3-d651c601089a",
+      "name": "Philippe R\u00e9tornaz",
+      "startup_id": "7d53d31d-1c5d-410d-a179-4e58d618c342",
+      "startup_name": "Shape (ShapeScale)",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://shapescale.com/company.html",
+      "last_verified_at": "2026-11-29T20:12:45.335792+05:30",
+      "created_at": "2026-11-29T17:43:57.065875+05:30"
+    },
+    {
+      "id": "fbf0a287-82c3-4eb8-8b9c-fddeed6deaa1",
+      "name": "Franck LAHAYE",
+      "startup_id": "6225992a-808b-449d-a78a-99b7e15d2ee6",
+      "startup_name": "Airthium",
+      "identity": "VERIFIED",
+      "contact_status": "UNVERIFIED_EMAIL",
+      "evidence_url": "https://airthium.com/#team",
+      "last_verified_at": "2026-11-29T20:16:29.264158+05:30",
+      "created_at": "2026-11-29T17:47:57.494473+05:30"
+    },
+    {
+      "id": "5663d2b1-a717-4893-ac77-c016a2deb4e8",
+      "name": "Nicholas Grandy",
+      "startup_id": "80ed0af0-f225-4bdb-84b4-9b15b615c1fa",
+      "startup_name": "Outschool",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://www.ycombinator.com/companies/outschool",
+      "last_verified_at": "2026-11-29T20:15:43.574682+05:30",
+      "created_at": "2026-11-29T17:47:09.926469+05:30"
+    },
+    {
+      "id": "48e73504-7a93-44bd-b6a5-55b7225de505",
+      "name": "Siping Wang",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/about",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T17:17:15.642439+05:30"
+    },
+    {
+      "id": "8e8874c3-d5ed-4cbf-b589-768d9b7676e0",
+      "name": "R. Craig Bealmear",
+      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
+      "startup_name": "Oklo",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_NOT_FOUND",
+      "evidence_url": "https://oklo.com/about/leadership",
+      "last_verified_at": "2026-11-29T20:17:53.712612+05:30",
+      "created_at": "2026-11-29T17:49:28.910357+05:30"
+    },
+    {
+      "id": "bd82dc6f-560b-4caa-9e56-be9ca6645ab9",
+      "name": "Alexandra Renner",
+      "startup_id": "9dfa80d3-00bb-431b-aa80-85c6fb29ab4d",
+      "startup_name": "Oklo",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_NOT_FOUND",
+      "evidence_url": "https://oklo.com/about/leadership",
+      "last_verified_at": "2026-11-29T20:17:53.712612+05:30",
+      "created_at": "2026-11-29T17:49:28.958768+05:30"
+    },
+    {
+      "id": "326bab75-876f-45fd-aa7f-3f5eee11ba55",
+      "name": "Nikita Ermoshkin",
+      "startup_id": "132b0384-e9ae-4513-9f3c-f7ec5f1003cc",
+      "startup_name": "Airhart Aeronautics",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://airhartaero.com/about",
+      "last_verified_at": "2026-11-29T20:09:04.764185+05:30",
+      "created_at": "2026-11-28T13:11:50.830977+05:30"
+    },
+    {
+      "id": "18e001ae-c8a3-42de-b407-76e8a9c3a0a1",
+      "name": "Daniel Martinez",
+      "startup_id": "9e9f0f97-1a03-42bc-a9f4-d05716b782f5",
+      "startup_name": "Callbook AI",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "PROFILE_ONLY",
+      "evidence_url": "https://www.ycombinator.com/companies/callbook-ai",
+      "last_verified_at": "2026-11-29T20:11:45.886986+05:30",
+      "created_at": "2026-11-28T15:11:00.940112+05:30"
+    },
+    {
+      "id": "1a530bb9-3e02-4c5d-9f80-b10eecd1a862",
+      "name": "Gr\u00e9goire Chomette",
+      "startup_id": "88eed6e8-6b89-4dd6-905e-299d90329771",
+      "startup_name": "AICE",
+      "identity": "VERIFIED",
+      "contact_status": "UNVERIFIED_EMAIL",
+      "evidence_url": "https://aicepower.com",
+      "last_verified_at": "2026-11-29T20:14:55.327319+05:30",
+      "created_at": "2026-11-28T11:58:20.442904+05:30"
+    },
+    {
+      "id": "5df011fb-65cf-4b2d-86e7-894c88a1b100",
+      "name": "James Reeves",
+      "startup_id": "28d1f9be-f1a8-453c-911a-e89f780d5485",
+      "startup_name": "Aikido Technologies",
+      "identity": "VERIFIED",
+      "contact_status": "UNVERIFIED_EMAIL",
+      "evidence_url": "https://www.aikidotechnologies.com/about",
+      "last_verified_at": "2026-11-29T20:13:39.209647+05:30",
+      "created_at": "2026-11-29T17:24:15.018912+05:30"
+    },
+    {
+      "id": "483ec663-2e72-4918-89d6-8b6d059da712",
+      "name": "Cameron MacArthur",
+      "startup_id": "0e5b4abe-5966-44aa-a164-0240ebb91ce1",
+      "startup_name": "AI Insurance",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "UNVERIFIED_EMAIL",
+      "evidence_url": "https://www.ycombinator.com/companies/ai-insurance",
+      "last_verified_at": "2026-11-29T20:18:54.248072+05:30",
+      "created_at": "2026-11-29T17:50:34.672167+05:30"
+    },
+    {
+      "id": "c7928558-b958-4f2b-889f-959990505154",
+      "name": "Ken Fountain",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/events",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T18:53:12.375072+05:30"
+    },
+    {
+      "id": "bc55a0fb-2848-47a7-a097-69103ceb47af",
+      "name": "Ellen DiPasquale",
+      "startup_id": "7fc5936f-ffc6-4c10-92a4-e40a814e7dd8",
+      "startup_name": "TetraScience",
+      "identity": "PARTIALLY_VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://www.tetrascience.com/company/about",
+      "last_verified_at": "2026-11-29T20:17:11.551913+05:30",
+      "created_at": "2026-11-29T17:17:15.703949+05:30"
+    },
+    {
+      "id": "2c1938fc-c8e3-4ceb-8da9-2a13566fbb02",
+      "name": "Michel Tricot",
+      "startup_id": "d52a0713-9af1-49ed-a7f4-a885953fbea2",
+      "startup_name": "Airbyte",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://airbyte.com/company/about-us",
+      "last_verified_at": "2026-11-29T20:14:12.977771+05:30",
+      "created_at": "2026-11-29T03:55:18.265849+05:30"
+    },
+    {
+      "id": "efadc125-3c14-42a5-ac3a-e670b1960505",
+      "name": "Brendan Quinn",
+      "startup_id": "132b0384-e9ae-4513-9f3c-f7ec5f1003cc",
+      "startup_name": "Airhart Aeronautics",
+      "identity": "VERIFIED",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
+      "evidence_url": "https://airhartaero.com/about",
+      "last_verified_at": "2026-11-29T20:09:04.764185+05:30",
+      "created_at": "2026-11-29T18:18:26.165328+05:30"
     },
     {
       "id": "e37a51c2-5042-4000-b835-2b0d69295ac3",
@@ -223,21 +443,10 @@
       "startup_id": "d52a0713-9af1-49ed-a7f4-a885953fbea2",
       "startup_name": "Airbyte",
       "identity": "VERIFIED",
-      "contact_status": "UNVERIFIED_EMAIL",
+      "contact_status": "CONTACT_FORM_AVAILABLE",
       "evidence_url": "https://airbyte.com/company/about-us",
-      "last_verified_at": "2026-11-29T03:55:18.291121",
-      "created_at": "2026-11-29T03:55:18.277070"
-    },
-    {
-      "id": "fb07c365-c814-41b6-93df-a0f65476b6be",
-      "name": "Maksim Ioffe",
-      "startup_id": "18fd1988-c120-49f3-a14a-0700d1e309a9",
-      "startup_name": "AirPair",
-      "identity": "PARTIALLY_VERIFIED",
-      "contact_status": "CONTACT_NOT_FOUND",
-      "evidence_url": "https://www.ycombinator.com/companies/airpair",
-      "last_verified_at": "2026-11-29T03:53:32.071662",
-      "created_at": "2026-11-29T02:03:56.444683"
+      "last_verified_at": "2026-11-29T20:14:12.977771+05:30",
+      "created_at": "2026-11-29T03:55:18.277070+05:30"
     }
   ]
 }

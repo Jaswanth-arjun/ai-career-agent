@@ -1,27 +1,44 @@
 """LinkedIn ingestion.
 
-We do **not** scrape LinkedIn. Automated access to profile pages violates their
-terms and is blocked server-side anyway. Instead we:
+We do **not** scrape LinkedIn. Automated access to profile pages is blocked
+server-side (HTTP 999, even for a browser user agent) and violates their terms.
+Instead we support every route that is both reliable and user-owned:
 
-1. Validate and normalise the profile URL.
+1. Validate and normalise the profile URL (kept as an identity link).
 2. Probe it once, unauthenticated, to report honestly whether public access exists.
 3. Accept the official "Save to PDF" export (or a resume) for extraction.
+4. Accept the official **LinkedIn data export ZIP** (Settings -> Data privacy ->
+   Get a copy of your data), which is far richer than the PDF: every position
+   with its description, education, the complete skills list, certifications,
+   languages, honours and publications.
+5. Accept **profile text pasted by the user** from their own logged-in session.
 
 The result always states which path was used, so the UI can show the user exactly
 where each field came from.
 """
 from __future__ import annotations
 
+import csv
+import io
 import re
+import zipfile
+from datetime import date
+from pathlib import PurePosixPath
 from typing import Any
 
 import httpx
 
 from app.core.config import settings
-from app.services.resume_parser import extract_text, parse_resume_text
-from app.services.text import domain_from_url
+from app.services.resume_parser import extract_text, parse_date_iso, parse_resume_text
+from app.services.text import canonical_skill, domain_from_url, extract_skills, skill_category, strip_html
 
 LINKEDIN_RE = re.compile(r"^https?://([a-z]{2,3}\.)?linkedin\.com/(in|pub)/([A-Za-z0-9\-_%]+)", re.IGNORECASE)
+
+# LinkedIn's data export is normally a small ZIP of CSVs. The limits below make
+# reading an upload safe even if someone hands us a ZIP bomb instead.
+_LINKEDIN_EXPORT_MAX_FILES = 200
+_LINKEDIN_EXPORT_MAX_UNCOMPRESSED = 80 * 1024 * 1024
+_LINKEDIN_EXPORT_MAX_CSV_BYTES = 8 * 1024 * 1024
 
 
 def normalize_linkedin_url(url: str) -> str | None:
@@ -70,10 +87,11 @@ def probe_public_profile(url: str) -> dict[str, Any]:
             result["accessible"] = True
             result["requires_document"] = False
             result["reason"] = "public profile HTML reachable"
+            result["fields"] = extract_public_fields(resp.text)
         elif resp.status_code in (999, 403, 429):
             result["reason"] = (
-                "LinkedIn returned an access-control response. Automated profile access is not permitted; "
-                "upload your LinkedIn PDF export or resume instead."
+                "LinkedIn blocks automated profile access (HTTP 999/403/429), so the link alone cannot be "
+                "scanned. Import your official LinkedIn data export (.zip) or paste your profile text instead."
             )
         elif resp.status_code in (301, 302, 303, 307, 308):
             result["reason"] = "LinkedIn redirected to a sign-in wall; profile is not publicly accessible."
@@ -107,6 +125,310 @@ def parse_linkedin_pdf(filename: str, data: bytes) -> tuple[dict[str, Any], str,
         raise ValueError("Could not read any text from the uploaded file")
     data_out, mode, model = parse_resume_text(text, github_hint="Source: LinkedIn profile export")
     data_out["source"] = "linkedin_pdf"
+    return data_out, mode, model
+
+
+def _norm_col(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (value or "").lower()).strip("_")
+
+
+def _file_key(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
+
+
+def _pick(row: dict[str, str], *keys: str) -> str:
+    for key in keys:
+        value = row.get(_norm_col(key))
+        if value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
+def _truthy(value: str) -> bool:
+    return str(value or "").strip().lower() in {"yes", "true", "1", "y"}
+
+
+def _year_from(value: str) -> int | None:
+    match = re.search(r"(?:19|20)\d{2}", value or "")
+    return int(match.group(0)) if match else None
+
+
+def _infer_employment_type(title: str) -> str:
+    lowered = (title or "").lower()
+    if "intern" in lowered or "co-op" in lowered:
+        return "internship"
+    if "part-time" in lowered or "part time" in lowered:
+        return "part-time"
+    if "contract" in lowered or "freelance" in lowered:
+        return "contract"
+    return "full-time"
+
+
+def _bullets(text: str) -> list[str]:
+    if not text:
+        return []
+    lines = [line.strip(" \t-•*") for line in re.split(r"[\r\n]+", text)]
+    return [line[:500] for line in lines if line][:10]
+
+
+def _months_between(start: date, end: date) -> int:
+    if end < start:
+        return 0
+    return max(0, (end.year - start.year) * 12 + (end.month - start.month))
+
+
+def _read_export_csv(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[dict[str, str]]:
+    raw = zf.read(info)
+    text = raw.decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(text))
+    rows: list[dict[str, str]] = []
+    for row in reader:
+        clean: dict[str, str] = {}
+        for key, value in row.items():
+            if key is None:
+                continue
+            clean[_norm_col(key)] = "" if value is None else str(value).strip()
+        if any(clean.values()):
+            rows.append(clean)
+    return rows
+
+
+def parse_linkedin_export(filename: str, data: bytes) -> tuple[dict[str, Any], str, str]:
+    """Parse LinkedIn's official data export ZIP (Settings -> Data privacy).
+
+    The export contains CSV files such as ``Profile.csv``, ``Positions.csv``,
+    ``Education.csv``, ``Skills.csv``, ``Certifications.csv``, ``Languages.csv``
+    and ``Honors.csv``. It carries much more detail than the PDF export, and it
+    is produced and downloaded by the user themselves, so nothing is scraped.
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("That file is not a valid ZIP archive.") from exc
+
+    with zf:
+        infos = [info for info in zf.infolist() if not info.is_dir()]
+        if len(infos) > _LINKEDIN_EXPORT_MAX_FILES:
+            raise ValueError("The ZIP contains too many files to be a LinkedIn data export.")
+        if sum(info.file_size for info in infos) > _LINKEDIN_EXPORT_MAX_UNCOMPRESSED:
+            raise ValueError("The ZIP is too large to read safely.")
+
+        by_name: dict[str, zipfile.ZipInfo] = {}
+        for info in infos:
+            path = PurePosixPath(info.filename.replace("\\", "/"))
+            if path.is_absolute() or ".." in path.parts:
+                continue
+            if info.file_size > _LINKEDIN_EXPORT_MAX_CSV_BYTES:
+                continue
+            by_name.setdefault(_file_key(path.name), info)
+
+        def rows(*names: str) -> list[dict[str, str]]:
+            for name in names:
+                info = by_name.get(_file_key(name))
+                if info is not None:
+                    return _read_export_csv(zf, info)
+            return []
+
+        profile_rows = rows("profile.csv")
+        profile = profile_rows[0] if profile_rows else {}
+
+        first = _pick(profile, "First Name")
+        last = _pick(profile, "Last Name")
+        full_name = f"{first} {last}".strip() or _pick(profile, "Name")
+        headline = _pick(profile, "Headline")
+        summary = _pick(profile, "Summary")
+        location = _pick(profile, "Geo Location", "Location", "Address")
+
+        linkedin_url = _pick(profile, "Public Profile URL", "Profile URL")
+        portfolio_url = ""
+        for url in re.findall(r"https?://[^\s,;]+", _pick(profile, "Websites")):
+            lowered = url.lower()
+            if "linkedin.com/" in lowered and not linkedin_url:
+                linkedin_url = url
+            elif "github.com/" in lowered:
+                # GitHub is connected separately; CandidateProfile has no column for it.
+                continue
+            elif not portfolio_url:
+                portfolio_url = url
+        if linkedin_url:
+            linkedin_url = normalize_linkedin_url(linkedin_url) or linkedin_url
+
+        email_rows = rows("email addresses.csv", "emailaddresses.csv")
+        email_row = next((r for r in email_rows if _truthy(_pick(r, "Primary"))), None)
+        if email_row is None:
+            email_row = next((r for r in email_rows if _truthy(_pick(r, "Confirmed"))), None)
+        if email_row is None and email_rows:
+            email_row = email_rows[0]
+        email = _pick(email_row or {}, "Email Address")
+
+        phone_rows = rows("phone numbers.csv", "phonenumbers.csv")
+        phone_row = next((r for r in phone_rows if _truthy(_pick(r, "Primary"))), None)
+        if phone_row is None and phone_rows:
+            phone_row = phone_rows[0]
+        phone = _pick(phone_row or {}, "Number", "Phone Number")
+
+        experiences: list[dict[str, Any]] = []
+        for row in rows("positions.csv"):
+            company = _pick(row, "Company Name", "Company")
+            title = _pick(row, "Title")
+            if not title:
+                continue
+            started = _pick(row, "Started On", "Start Date")
+            finished = _pick(row, "Finished On", "End Date")
+            description = _pick(row, "Description")
+            experiences.append(
+                {
+                    "company": company,
+                    "title": title,
+                    "employment_type": _infer_employment_type(title),
+                    "location": _pick(row, "Location"),
+                    "start_date": started,
+                    "end_date": finished,
+                    "is_current": not finished,
+                    "description": description[:8000],
+                    "highlights": _bullets(description)[:10],
+                    "technologies": extract_skills(description, limit=25),
+                }
+            )
+
+        education: list[dict[str, Any]] = []
+        graduation_years: list[int] = []
+        for row in rows("education.csv"):
+            institution = _pick(row, "School Name", "Institution")
+            if not institution:
+                continue
+            start_year = _year_from(_pick(row, "Start Date"))
+            end_year = _year_from(_pick(row, "End Date"))
+            if end_year:
+                graduation_years.append(end_year)
+            education.append(
+                {
+                    "institution": institution,
+                    "degree": _pick(row, "Degree Name", "Degree"),
+                    "field_of_study": _pick(row, "Field Of Study", "Field of Study"),
+                    "start_year": start_year,
+                    "end_year": end_year,
+                    "grade": _pick(row, "Grade"),
+                    "location": _pick(row, "Location"),
+                    "notes": _pick(row, "Notes", "Activities"),
+                }
+            )
+
+        skills: list[dict[str, Any]] = []
+        seen_skills: set[str] = set()
+        for row in rows("skills.csv"):
+            raw_name = _pick(row, "Name", "Skill")
+            name = canonical_skill(raw_name)
+            key = name.lower()
+            if not name or key in seen_skills:
+                continue
+            seen_skills.add(key)
+            skills.append({"name": name, "category": skill_category(name), "evidence": "linkedin_export"})
+
+        certifications: list[dict[str, Any]] = []
+        for row in rows("certifications.csv"):
+            name = _pick(row, "Name")
+            if not name:
+                continue
+            certifications.append(
+                {
+                    "name": name,
+                    "issuer": _pick(row, "Authority", "Issuer"),
+                    "issue_date": _pick(row, "Started On", "Issue Date"),
+                    "credential_url": _pick(row, "Url", "URL"),
+                }
+            )
+
+        languages: list[str] = []
+        for row in rows("languages.csv"):
+            name = _pick(row, "Name")
+            if not name:
+                continue
+            proficiency = _pick(row, "Proficiency")
+            languages.append(f"{name} ({proficiency})" if proficiency else name)
+
+        achievements: list[str] = []
+        for row in rows("honors.csv", "honors & awards.csv", "honors and awards.csv"):
+            title = _pick(row, "Title", "Name")
+            if not title:
+                continue
+            issuer = _pick(row, "Issuer", "Authority")
+            issued = _pick(row, "Issue Date", "Date")
+            line = title + (f" — {issuer}" if issuer else "") + (f" ({issued})" if issued else "")
+            achievements.append(line[:400])
+
+        publications: list[str] = []
+        for row in rows("publications.csv"):
+            title = _pick(row, "Title", "Name")
+            if not title:
+                continue
+            publisher = _pick(row, "Publisher", "Publication")
+            published = _pick(row, "Published On", "Date")
+            line = title + (f" — {publisher}" if publisher else "") + (f" ({published})" if published else "")
+            publications.append(line[:400])
+
+        total_months = 0
+        today = date.today()
+        for experience in experiences:
+            start = parse_date_iso(str(experience.get("start_date") or ""))
+            if start is None:
+                continue
+            finished = parse_date_iso(str(experience.get("end_date") or ""))
+            end = finished or today
+            total_months += _months_between(start, end)
+        years_experience = round(min(total_months / 12, 50), 1)
+
+        if not (profile or experiences or education or skills or certifications or languages):
+            raise ValueError(
+                "No LinkedIn profile data was found in that ZIP. Download it from LinkedIn: "
+                "Settings -> Data privacy -> Get a copy of your data, then upload the ZIP unchanged."
+            )
+
+        data_out: dict[str, Any] = {
+            "full_name": full_name,
+            "headline": headline,
+            "summary": summary,
+            "location": location,
+            "linkedin_url": linkedin_url,
+            "portfolio_url": portfolio_url,
+            "email": email,
+            "phone": phone,
+            "graduation_year": max(graduation_years) if graduation_years else None,
+            "years_experience": years_experience,
+            "skills": skills,
+            "education": education,
+            "experiences": experiences,
+            "certifications": certifications,
+            "languages": languages,
+            "achievements": achievements,
+            "publications": publications,
+            "source": "linkedin_export",
+            "_parsed_files": sorted({info.filename for info in infos}),
+        }
+        return data_out, "heuristic", "linkedin_csv_export"
+
+
+def parse_linkedin_text(text: str, linkedin_url: str = "") -> tuple[dict[str, Any], str, str]:
+    """Parse profile text copied by the signed-in user from their own profile page.
+
+    This is user-supplied content, not a scrape: the browser does the retrieval
+    with the user's own session, and they explicitly paste it into their account.
+    """
+    cleaned = text or ""
+    if "<" in cleaned and ">" in cleaned:
+        cleaned = strip_html(cleaned)
+    cleaned = cleaned.strip()
+    if len(cleaned) < 60:
+        raise ValueError(
+            "Paste the full profile text: name, headline, about, experience, education and skills."
+        )
+    data_out, mode, model = parse_resume_text(
+        cleaned,
+        github_hint="Source: LinkedIn profile text pasted by the user",
+    )
+    if linkedin_url:
+        data_out["linkedin_url"] = normalize_linkedin_url(linkedin_url) or linkedin_url
+    data_out["source"] = "linkedin_text"
     return data_out, mode, model
 
 

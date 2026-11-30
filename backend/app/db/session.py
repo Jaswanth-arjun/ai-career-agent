@@ -75,3 +75,32 @@ def init_db() -> None:
             # Embeddings fall back to JSONB on servers without the extension.
             pass
     Base.metadata.create_all(bind=engine)
+    _add_missing_columns()
+
+
+def _add_missing_columns() -> None:
+    """``create_all`` never alters an existing table.
+
+    Columns introduced after a database was first created are added here so an
+    existing dev/SQLite or PostgreSQL database keeps working without a manual
+    Alembic history repair. Additive, nullable/defaulted columns only.
+    """
+    from sqlalchemy import inspect, text
+
+    additions: dict[str, dict[str, str]] = {
+        "repositories": {
+            "is_excluded": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "excluded_at": "TIMESTAMP",
+        },
+    }
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    for table_name, columns in additions.items():
+        if table_name not in existing_tables:
+            continue
+        present = {column["name"] for column in inspector.get_columns(table_name)}
+        for column_name, ddl in columns.items():
+            if column_name in present:
+                continue
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {ddl}"))

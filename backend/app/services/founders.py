@@ -19,8 +19,10 @@ Rules enforced here:
 """
 from __future__ import annotations
 
+import html as html_lib
 import logging
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
@@ -53,10 +55,15 @@ ROLE_RANK = [
     (1, r"\b(co[- ]?founder|founder)\b.*\b(ceo|chief executive)\b|\bceo\b.*\b(co[- ]?founder|founder)\b"),
     (1, r"\bceo\b|\bchief executive\b"),
     (2, r"\bco[- ]?founder\b|\bfounder\b"),
-    (3, r"\bcto\b|\bchief technology\b|\bchief technical\b|\bvp of engineering\b|\bvp engineering\b"),
-    (4, r"\bengineering manager\b|\bhead of engineering\b|\bdirector of engineering\b|\btech lead\b"),
-    (5, r"\bhiring manager\b|\btalent\b|\brecruit\w*\b|\bpeople ops\b|\bhead of people\b"),
-    (9, r"\b(engineer|developer|designer|product manager|marketing|sales)\b"),
+    (3, r"\bcto\b|\bchief technology\b|\bchief technical\b|\bcoo\b|\bchief operating\b|"
+        r"\bcfo\b|\bchief financial\b|\bcpo\b|\bchief product\b|\bcmo\b|\bchief marketing\b|"
+        r"\bcro\b|\bchief revenue\b|\bchief information\b|\bchief data\b|"
+        r"\bchief scientific\b|\bchief medical\b|\bchief human resources\b|\bchro\b|"
+        r"\bchief people\b|\bpresident\b|\bmanaging director\b|\bgeneral counsel\b"),
+    (4, r"\bchief\b|\bvp\b|\bvice president\b|\bhead of\b|\bdirector\b|"
+        r"\bengineering manager\b|\bchair(?:man|woman|person)?\b|\bowner\b"),
+    (5, r"\bhiring manager\b|\btalent\b|\brecruit\w*\b|\bpeople ops\b"),
+    (9, r"\b(engineer|developer|designer|product manager|marketing|sales|analyst|scientist)\b"),
 ]
 
 TARGET_PAGES = [
@@ -64,6 +71,7 @@ TARGET_PAGES = [
     "/about/leadership",
     "/company/leadership",
     "/leadership",
+    "/leadership-team",
     "/team",
     "/about/team",
     "/company/team",
@@ -72,14 +80,16 @@ TARGET_PAGES = [
     "/about/people",
     "/about",
     "/company",
+    "/company/about",
     "/about-us",
+    "/management",
+    "/company/management",
+    "/founders",
     "/contact",
     "/contact-us",
     "/careers",
 ]
-MAX_PAGES = 9
-
-_NAME_RE = re.compile(r"^([A-Z][a-z]+(?:\s+[A-Z][a-z'\-]+){1,3})$")
+MAX_PAGES = 12
 
 LEADERSHIP_HINTS = re.compile(
     r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|cfo|chief|vp\b|head of|engineering manager|"
@@ -92,7 +102,23 @@ NON_NAME_PHRASES = {
     "meet our founders", "our founders", "our team", "the team", "leadership",
     "company launches", "meet the team", "our people",
     "open source", "open module", "customer engineers", "backed by builder",
-    "our customers", "customer stories",
+    "our customers", "customer stories", "leadership team", "executive team",
+    "management team", "board of directors", "advisory board", "our investors",
+    "our partners", "the founders", "founding team", "core team", "team size",
+    "san francisco", "new york", "united states", "contact us", "read more",
+    "view careers", "get in touch", "privacy policy", "terms of use",
+    "latest news", "newsroom", "press releases", "our blog", "all news",
+}
+
+# Words too generic to prove two company names are the same company.
+GENERIC_COMPANY_TOKENS = {
+    "the", "and", "of", "for", "com", "io", "ai", "co", "org", "net", "www",
+    "inc", "llc", "ltd", "limited", "corp", "corporation", "company", "group",
+    "services", "solutions", "systems", "technologies", "technology", "labs",
+    "laboratories", "insurance", "capital", "partners", "ventures", "holdings",
+    "software", "data", "cloud", "health", "healthcare", "energy", "power",
+    "space", "defense", "robotics", "media", "digital", "global", "international",
+    "industries", "enterprises", "consulting", "ventures", "fund", "management",
 }
 
 # Roles that are commonly investors/advisors rather than company founders.
@@ -121,7 +147,7 @@ def _is_investor_or_advisor(text: str, name: str, designation: str) -> bool:
     """
     if not NON_FOUNDER_ROLE_RE.search(designation or ""):
         return False
-    index = (text or "").lower().find((name or "").lower())
+    index = _find_name_index(text, name)
     if index < 0:
         return False
     window = (text or "")[max(0, index - 350) : index].lower()
@@ -158,6 +184,85 @@ def _looks_like_role_phrase(name: str) -> bool:
     return bool(words & ROLE_NAME_WORDS)
 
 
+_PARTICLES = {
+    "van", "von", "der", "den", "da", "de", "del", "della", "di", "du", "la",
+    "le", "bin", "al", "el", "y", "dos", "das", "ter", "ten",
+}
+
+
+def _clean_person_name(name: str) -> str:
+    """Normalise an extracted name without changing the person's identity.
+
+    Decodes HTML entities, removes a quoted nickname that sits between the first
+    and last name (``Siping “Spin” Wang`` -> ``Siping Wang``), and strips the
+    punctuation that line-wrapped pages leave behind.
+    """
+    cleaned = html_lib.unescape(str(name or ""))
+    cleaned = unicodedata.normalize("NFKC", cleaned)
+    cleaned = cleaned.replace("\ufffd", " ").replace("\u200b", "")
+    cleaned = re.sub(
+        r"\s+[\"“”'‘’(]\s*[^\"“”'‘’()]{1,30}?\s*[\"“”'‘’)]\s*", " ", cleaned
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\n,;:-–—|/")
+    return cleaned.strip()
+
+
+def _name_tokens(value: str) -> list[str]:
+    return [t for t in re.findall(r"[^\W_]+", value or "", re.UNICODE) if t]
+
+
+def _fold(value: str) -> str:
+    """Lowercase and remove diacritics for matching (Andreï == Andrei)."""
+    decomposed = unicodedata.normalize("NFKD", value or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
+def _name_key(name: str) -> str:
+    """Stable accent-insensitive database key for a person's name."""
+    folded = unicodedata.normalize("NFKD", _clean_person_name(name)).encode(
+        "ascii", "ignore"
+    ).decode("ascii")
+    return re.sub(r"[^a-z0-9]+", " ", folded.lower()).strip()
+
+
+def _find_name_index(text: str, name: str) -> int:
+    """Character index of ``name`` in ``text``, tolerant of nicknames/initials.
+
+    Matching is token-based so HTML encoding, curly quotes, accents and an
+    optional quoted nickname between the first and last name do not hide a real
+    person. At most two extra tokens may sit between the name's tokens.
+    """
+    if not text or not name:
+        return -1
+    tokens = [_fold(t) for t in _name_tokens(_clean_person_name(name))]
+    if len(tokens) < 2:
+        return -1
+    matches = list(re.finditer(r"[^\W_]+", text, re.UNICODE))
+    lowered = [_fold(m.group(0)) for m in matches]
+    for index, token in enumerate(lowered):
+        if token != tokens[0]:
+            continue
+        cursor = index + 1
+        matched = 1
+        extra = 0
+        while matched < len(tokens) and cursor < len(lowered):
+            if lowered[cursor] == tokens[matched]:
+                matched += 1
+                cursor += 1
+            elif extra < 2:
+                extra += 1
+                cursor += 1
+            else:
+                break
+        if matched == len(tokens):
+            return matches[index].start()
+    return -1
+
+
+def _name_in_text(text: str, name: str) -> bool:
+    return _find_name_index(text, name) >= 0
+
+
 def _in_backer_section(text: str, name: str, window: int = 1500) -> bool:
     """True when the nearest section heading before ``name`` is a backer section.
 
@@ -166,7 +271,7 @@ def _in_backer_section(text: str, name: str, window: int = 1500) -> bool:
     closer, the person is part of an advisory/investor list — the page structure
     that made an advisor look like a founder.
     """
-    index = (text or "").lower().find((name or "").lower())
+    index = _find_name_index(text, name)
     if index < 0:
         return False
     prefix = (text or "")[max(0, index - window) : index]
@@ -175,6 +280,32 @@ def _in_backer_section(text: str, name: str, window: int = 1500) -> bool:
     if backer_pos is None:
         return False
     return team_pos is None or backer_pos > team_pos
+
+
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def _in_backer_section_html(raw_html: str, name: str) -> bool | None:
+    """Section check that uses real headings, not a stray "Advisor" bio line.
+
+    Returns ``None`` when the page has no usable heading before the name, so the
+    caller can fall back to the text heuristic. This is what keeps a co-founder
+    listed after an advisor's bio from being mistaken for an advisor.
+    """
+    if not raw_html or not name:
+        return None
+    block = _person_block_html(raw_html, name)
+    if block is None:
+        return None
+    heading = block.find_previous(list(HEADING_TAGS))
+    while heading is not None:
+        text = heading.get_text(" ", strip=True)
+        if BACKER_SECTION_RE.search(text):
+            return True
+        if TEAM_SECTION_RE.search(text):
+            return False
+        heading = heading.find_previous(list(HEADING_TAGS))
+    return None
 
 
 def rank_designation(designation: str) -> int:
@@ -191,19 +322,40 @@ def is_leadership_designation(designation: str) -> bool:
 
 
 def is_person_name(name: str) -> bool:
-    """Reject section headings harvested as if they were people."""
-    cleaned = re.sub(r"\s+", " ", (name or "")).strip()
+    """Reject section headings, role phrases and marketing copy as people."""
+    cleaned = _clean_person_name(name)
     if not cleaned or cleaned.lower() in NON_NAME_PHRASES:
         return False
     words = cleaned.split()
-    if not 2 <= len(words) <= 4:
+    if not 2 <= len(words) <= 5:
+        return False
+    if re.search(r"[@/\\|:;&=<>\[\]{}]|\d", cleaned):
+        return False
+    if not all(re.search(r"[^\W\d_]", word, re.UNICODE) for word in words):
         return False
     # A leading article means a sentence fragment ("The GTM Co-Founder helps…").
     leading = words[0].strip(".,'’").lower()
     if leading in {"the", "a", "an", "our", "your", "my", "their", "this", "that"}:
         return False
-    blocked = {"founders", "founder", "team", "leadership", "family", "people", "board"}
-    return not any(word.strip(".,").lower() in blocked for word in words)
+    if _looks_like_role_phrase(cleaned):
+        return False
+    blocked = {
+        "founders", "founder", "team", "leadership", "family", "people", "board",
+        "careers", "contact", "privacy", "terms", "size", "launches", "story",
+        "news", "press", "blog", "resources", "apply",
+    }
+    if any(word.strip(".,'’").lower() in blocked for word in words):
+        return False
+    for word in words:
+        core = word.strip(".,'’-")
+        if not core:
+            return False
+        if core.lower() in _PARTICLES or core.isupper() or core[0].isupper():
+            continue
+        if len(core) == 1 and core.isalpha():
+            continue
+        return False
+    return True
 
 
 def _candidate_pages(website: str) -> list[str]:
@@ -224,8 +376,19 @@ def _discover_team_links(base_url: str, raw_html: str) -> list[str]:
     base_domain = domain_from_url(base_url)
     found: list[str] = []
     for anchor in soup.find_all("a", href=True):
-        label = f"{anchor.get_text(' ', strip=True)} {anchor.get('href', '')}".lower()
-        if not re.search(r"\b(about|team|company|people|leadership|founders?|our story|who we are|contact)\b", label):
+        visible = anchor.get_text(" ", strip=True).lower()
+        href_raw = anchor.get("href", "").lower()
+        combined = f"{visible} {href_raw}"
+        # Press/news/blog/careers pages are not team pages: they contain
+        # third-party quotes and are handled separately as supplementary sources.
+        if re.search(r"\b(press|news|newsroom|blog|media|careers|jobs|privacy|terms|login)\b", combined):
+            continue
+        if not re.search(
+            r"\b(about|team|company|people|leadership|founders?|our story|who we are|contact)\b",
+            visible,
+        ) and not re.search(
+            r"/(about|team|people|leadership|founders|company|our-team|who-we-are)(/|$)", href_raw
+        ):
             continue
         href = urljoin(base_url, anchor["href"])
         if not href.startswith("http") or domain_from_url(href) != base_domain:
@@ -263,6 +426,12 @@ def _is_contact_url(url: str) -> bool:
     return bool(re.search(r"(contact|get-in-touch|talk-to-us)", url or "", re.I))
 
 
+def _is_news_url(url: str) -> bool:
+    return bool(
+        re.search(r"(news|newsroom|press|blog|media|announcements?|stories)", url or "", re.I)
+    )
+
+
 def _page_kind(url: str) -> str:
     lowered = (url or "").lower()
     if re.search(r"(team|people|leadership|founders?|about|company)", lowered):
@@ -276,53 +445,73 @@ def _page_kind(url: str) -> str:
 
 def heuristic_people(text: str, emails: list[str]) -> list[dict]:
     people: list[dict] = []
+    seen: set[str] = set()
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     role_re = re.compile(
-        r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|chief [a-z ]+|vp [a-z ]+|head of [a-z ]+|"
-        r"engineering manager|hiring manager|recruiter|talent [a-z ]*|director [a-z ]*)\b",
+        r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|cfo|cmo|cro|chro|chief [a-z ]+|"
+        r"president|vp [a-z ]+|vice president|head of [a-z ]+|managing director|"
+        r"engineering manager|hiring manager|recruiter|talent [a-z ]*|director [a-z ]*|"
+        r"chair(?:man|woman|person)?|owner|general counsel)\b",
         re.IGNORECASE,
     )
-    for i, line in enumerate(lines[:2000]):
-        if not role_re.search(line) or len(line) > 160:
-            continue
-        m = re.match(r"^([A-Z][A-Za-z.'\-]+(?:\s+[A-Z][A-Za-z.'\-]+){1,3})\s*[,–—\-|]\s*(.+)$", line)
-        name = designation = ""
-        if m:
-            name, designation = m.group(1).strip(), m.group(2).strip()
-        else:
-            if i > 0:
-                prev = lines[i - 1].strip()
-                if _NAME_RE.match(prev) and len(prev.split()) <= 4:
-                    name, designation = prev, line.strip()
-            if not name:
-                m2 = re.search(r"[—–-]\s*([A-Z][A-Za-z.'\-]+(?:\s+[A-Z][A-Za-z.'\-]+){1,3})\s*$", line)
-                if m2:
-                    name, designation = m2.group(1).strip(), line[: m2.start()].strip()
-        if not name or not designation or len(designation) > 120:
-            continue
-        if any(bad in name.lower() for bad in ("our team", "the team", "contact us", "careers")):
-            continue
+
+    def _add(name: str, designation: str) -> None:
+        name = _clean_person_name(name)
+        designation = re.sub(r"\s+", " ", designation or "").strip(" ,;:-–—|")
+        if not name or not designation or len(designation) > 160:
+            return
+        if not is_person_name(name):
+            return
+        key = name.lower()
+        if key in seen:
+            return
+        seen.add(key)
         people.append(
             {
                 "name": name[:120],
-                "designation": designation[:120],
+                "designation": designation[:160],
                 "public_email": "",
                 "profile_url": "",
                 "byline_company": _attribution_company(designation),
             }
         )
 
+    for i, line in enumerate(lines[:3000]):
+        if len(line) > 200:
+            continue
+        if role_re.search(line):
+            # "Name — Role", "Name, Role", "Name | Role"
+            m = re.match(r"^(.{2,80}?)\s*[,–—|]\s*(.+)$", line)
+            if m and is_person_name(m.group(1)) and is_leadership_designation(m.group(2)):
+                _add(m.group(1), m.group(2))
+                continue
+            # "Role — Name"
+            m = re.search(r"^(.{2,80}?)\s*[—–]\s*([^\W\d_][\w.'’\-]*(?:\s+[^\W\d_][\w.'’\-]*){1,4})\s*$", line)
+            if m and is_leadership_designation(m.group(1)) and is_person_name(m.group(2)):
+                _add(m.group(2), m.group(1))
+                continue
+            # A name on the line above the role is the common card layout.
+            if i > 0 and is_person_name(lines[i - 1]):
+                _add(lines[i - 1], line)
+                continue
+            # A name on the line below the role is used by some bio grids.
+            if i + 1 < len(lines) and is_person_name(lines[i + 1]):
+                _add(lines[i + 1], line)
+                continue
+
     for email in emails:
         if not is_likely_personal_email(email):
             continue
         local = email.split("@")[0].lower()
         for person in people:
-            first = person["name"].split()[0].lower()
-            last = person["name"].split()[-1].lower()
+            tokens = [t.lower() for t in _name_tokens(person["name"])]
+            if not tokens:
+                continue
+            first, last = tokens[0], tokens[-1]
             if first and first in local and (last[:3] in local or local == first):
                 person["public_email"] = email
                 break
-    return people[:12]
+    return people[:20]
 
 
 ROLE_HINT_RE = re.compile(
@@ -330,6 +519,25 @@ ROLE_HINT_RE = re.compile(
     r"director|manager|officer|head|lead|chief|chair|board)\b",
     re.IGNORECASE,
 )
+
+# A comma after a role often names a department, not a company:
+# "Chief Engineer, Platforms" / "Chief Engineer, Wind Turbines".
+ROLE_DESCRIPTOR_WORDS = {
+    "platform", "platforms", "engineering", "operations", "product", "products",
+    "technology", "technologies", "research", "sales", "marketing", "finance",
+    "people", "growth", "design", "software", "hardware", "data", "security",
+    "legal", "strategy", "development", "revenue", "clinical", "medical",
+    "science", "sciences", "talent", "infrastructure", "manufacturing",
+    "supply", "chain", "turbines", "turbine", "systems", "services",
+    "customers", "customer", "success", "commercial", "business", "corporate",
+    "wind", "field", "cloud", "energy", "power", "nuclear", "space", "defense",
+    "board", "member", "trustee", "advisory",
+}
+
+
+def _is_role_descriptor(segment: str) -> bool:
+    words = [w for w in re.split(r"[^A-Za-z]+", segment or "") if w]
+    return bool(words) and all(w.lower() in ROLE_DESCRIPTOR_WORDS for w in words)
 
 
 def _attribution_company(designation: str) -> str:
@@ -351,28 +559,65 @@ def _attribution_company(designation: str) -> str:
     if match:
         return match.group(1).strip()[:120]
     match = re.search(r",\s*([A-Z][A-Za-z0-9&.'\- ]{1,60})\s*$", text)
-    if match and not ROLE_HINT_RE.search(match.group(1)):
+    if match and not ROLE_HINT_RE.search(match.group(1)) and not _is_role_descriptor(match.group(1)):
         return match.group(1).strip()[:120]
     return ""
 
 
+def _company_tokens(value: str) -> set[str]:
+    return {
+        token
+        for token in re.split(r"[^a-z0-9]+", (value or "").lower())
+        if len(token) > 2 and token not in GENERIC_COMPANY_TOKENS
+    }
+
+
 def _mentions_startup(text: str, company_name: str, domain: str) -> bool:
-    """Does a byline company match the startup being researched?"""
-    tokens = {t for t in re.split(r"[^a-z0-9]+", (text or "").lower()) if len(t) > 2}
-    if not tokens:
+    """Does a byline company match the startup being researched?
+
+    Generic industry/legal words ("Insurance", "Technologies", a TLD) are not
+    enough: "Caitlin Morgan Insurance Services" is a customer of AI Insurance,
+    not the same company. A match needs a distinctive token or an exact name.
+    """
+    tokens = _company_tokens(text)
+    own = _company_tokens(company_name) | _company_tokens(domain)
+    if tokens and own and tokens & own:
         return True
-    own = {t for t in re.split(r"[^a-z0-9]+", (company_name or "").lower()) if len(t) > 2}
-    own |= {t for t in re.split(r"[^a-z0-9]+", (domain or "").lower()) if len(t) > 2}
-    if tokens & own:
-        return True
-    compact = " ".join(tokens)
-    joined = " ".join(own)
+    normalized = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+    own_normalized = re.sub(
+        r"[^a-z0-9]+", " ", f"{company_name or ''} {domain or ''}".lower()
+    ).strip()
+    if not tokens or not own:
+        return bool(normalized) and (
+            normalized in own_normalized or own_normalized in normalized
+        )
+    compact = " ".join(sorted(tokens))
+    joined = " ".join(sorted(own))
     return compact in joined or joined in compact
+
+
+def _name_is_testimonial_for_other_company(
+    text: str, name: str, company_name: str, site: str
+) -> bool:
+    """True when the name's own byline names a different company.
+
+    This is the positive evidence used to prune a stored testimonial; mere
+    absence of the name is never enough.
+    """
+    index = _find_name_index(text, name)
+    if index < 0:
+        return False
+    tail = (text or "")[index + len(name) : index + len(name) + 180]
+    for line in tail.split("\n")[:3]:
+        byline = _attribution_company(line.strip())
+        if byline and not _mentions_startup(byline, company_name, domain_from_url(site)):
+            return True
+    return False
 
 
 def _excerpt(text: str, name: str, radius: int = 200) -> str:
     """The text around a name, kept as evidence (never paraphrased)."""
-    index = text.lower().find(name.lower())
+    index = _find_name_index(text, name)
     if index < 0:
         return ""
     start = max(0, index - radius)
@@ -380,15 +625,36 @@ def _excerpt(text: str, name: str, radius: int = 200) -> str:
     return normalize_whitespace(text[start:end])[:600]
 
 
+_ROLE_TERM_ALIASES = {
+    "ceo": ("ceo", "chief executive"),
+    "cto": ("cto", "chief technology", "chief technical"),
+    "coo": ("coo", "chief operating"),
+    "cfo": ("cfo", "chief financial"),
+    "cpo": ("cpo", "chief product"),
+    "cmo": ("cmo", "chief marketing"),
+    "cro": ("cro", "chief revenue"),
+    "chro": ("chro", "chief human resources", "chief people"),
+    "vp": ("vp", "vice president"),
+}
+
+
+def _role_terms(designation: str) -> list[str]:
+    """Expand C-level abbreviations so 'CEO' matches 'Chief Executive Officer'."""
+    text = (designation or "").lower()
+    terms = {w for w in re.split(r"[^a-z]+", text) if len(w) > 2}
+    for alias, expansions in _ROLE_TERM_ALIASES.items():
+        if re.search(rf"\b{alias}\b", text):
+            terms.update(expansions)
+    return sorted(terms)
+
+
 def _role_is_adjacent(text: str, name: str, designation: str, window: int = 260) -> bool:
     """True when the role phrase appears near the name, not elsewhere on the page."""
-    lowered = text.lower()
-    index = lowered.find(name.lower())
+    index = _find_name_index(text, name)
     if index < 0:
         return False
-    local = lowered[max(0, index - window) : index + len(name) + window]
-    words = [w for w in re.split(r"[^a-z]+", designation.lower()) if len(w) > 3]
-    return any(w in local for w in words)
+    local = (text or "")[max(0, index - window) : index + len(name) + window].lower()
+    return any(term in local for term in _role_terms(designation))
 
 
 def _profile_url_from_html(raw_html: str, name: str) -> str:
@@ -415,7 +681,7 @@ def _profile_url_from_html(raw_html: str, name: str) -> str:
             if node is None or getattr(node, "name", None) in {"body", "html", "[document]"}:
                 break
             text = node.get_text(" ", strip=True)
-            if name.lower() not in text.lower():
+            if _find_name_index(text, name) < 0:
                 continue
             links = [
                 a for a in node.find_all("a", href=True) if "linkedin.com" in a["href"].lower()
@@ -426,6 +692,324 @@ def _profile_url_from_html(raw_html: str, name: str) -> str:
             # profile links, so this anchor cannot be attributed safely.
             break
     return ""
+
+
+def _person_block_html(raw_html: str, name: str):
+    """Smallest HTML container that holds this person's name and a role.
+
+    Contact details are only accepted from this block, so a company-wide address
+    elsewhere on the page is never presented as a person's verified email.
+    """
+    if not raw_html or not name:
+        return None
+    try:
+        soup = BeautifulSoup(raw_html, "lxml")
+    except Exception:
+        return None
+    for element in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "li", "a"]):
+        text = element.get_text(" ", strip=True)
+        if not text or _find_name_index(text, name) < 0:
+            continue
+        node = element
+        for _ in range(5):
+            parent = node.parent
+            if parent is None or getattr(parent, "name", None) in {"body", "html", "[document]"}:
+                break
+            block_text = parent.get_text(" ", strip=True)
+            if (
+                _find_name_index(block_text, name) >= 0
+                and LEADERSHIP_HINTS.search(block_text)
+                and len(block_text) <= 1200
+            ):
+                return parent
+            node = parent
+        return element
+    return None
+
+
+def _email_belongs_to_person(email: str, name: str) -> bool:
+    """True only when the mailbox local part plausibly names this person."""
+    tokens = [t.lower() for t in _name_tokens(name)]
+    if len(tokens) < 2:
+        return False
+    local = (email or "").split("@")[0].lower()
+    first, last = tokens[0], tokens[-1]
+    return bool(first) and first in local and (last[:3] in local or local == first)
+
+
+def _person_contacts(raw_html: str, name: str) -> tuple[str, str]:
+    """Public email and profile link found inside this person's own page block.
+
+    If the block has no address, a page-wide address is accepted only when its
+    local part names this person (``jane.doe@`` for Jane Doe). A role mailbox or
+    another person's address is never attributed.
+    """
+    block = _person_block_html(raw_html, name)
+    block_html = str(block) if block is not None else ""
+    email = ""
+    for candidate in _emails_from_html(block_html):
+        if is_likely_personal_email(candidate) and _email_belongs_to_person(candidate, name):
+            email = candidate
+            break
+    if not email:
+        for candidate in _emails_from_html(raw_html):
+            if is_likely_personal_email(candidate) and _email_belongs_to_person(candidate, name):
+                email = candidate
+                break
+    profile = _profile_url_from_html(block_html, name) or _profile_url_from_html(raw_html, name)
+    return email, profile
+
+
+FOUNDER_DESIGNATION_RE = re.compile(r"\b(co[- ]?founder|founder)\b", re.IGNORECASE)
+_CHIEF_EXEC_RE = re.compile(r"\b(ceo|chief executive)\b", re.IGNORECASE)
+_GENERIC_DESIGNATION_RE = re.compile(
+    r"^(?:(?:founder|executive|leadership|management)\s*(?:/\s*|;\s*)?)+$",
+    re.IGNORECASE,
+)
+_EXEC_DESIGNATION_RE = re.compile(
+    r"\b(ceo|cto|coo|cfo|cpo|cmo|cro|chro|chief|president|vp|vice president|"
+    r"head of|director|managing director|general counsel|chair(?:man|woman|person)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_backer_only_designation(designation: str) -> bool:
+    """Advisor/investor/board wording with no founder or executive role."""
+    return bool(NON_FOUNDER_ROLE_RE.search(designation or "")) and not (
+        FOUNDER_DESIGNATION_RE.search(designation or "")
+        or _EXEC_DESIGNATION_RE.search(designation or "")
+    )
+
+
+def _designation_mentions_same_exec(left: str, right: str) -> bool:
+    return bool(_CHIEF_EXEC_RE.search(left or "")) and bool(_CHIEF_EXEC_RE.search(right or ""))
+
+
+def _designation_has_second_person(designation: str) -> bool:
+    """True when a role line accidentally contains another person's name.
+
+    ``"and Jane Doe, CTO"`` and ``"and Rémi Bouteiller · AICE co-founders"`` are
+    merged lines, not one person's title. Role phrases such as
+    ``"Founder and Chief Engineer"`` are not flagged.
+    """
+    text = designation or ""
+    for match in re.finditer(
+        r"\band\s+([^\W\d_][\w'’\-]+(?:\s+[^\W\d_][\w'’\-]+)+)", text, re.UNICODE
+    ):
+        candidate = match.group(1)
+        if _looks_like_role_phrase(candidate):
+            continue
+        words = [w.lower() for w in re.split(r"[^A-Za-z]+", candidate) if w]
+        if words and all(w in ROLE_DESCRIPTOR_WORDS for w in words):
+            continue
+        return True
+    return False
+
+
+def _designation_is_incomplete(designation: str) -> bool:
+    words = re.findall(r"[A-Za-z]+", designation or "")
+    if not words:
+        return True
+    return words[-1].lower() in {
+        "of", "and", "for", "the", "a", "an", "with", "in", "at", "to", "on",
+    }
+
+
+def _role_line_near_name(text: str, name: str) -> str:
+    """The first complete leadership line immediately after ``name``."""
+    index = _find_name_index(text, name)
+    if index < 0:
+        return ""
+    tail = (text or "")[index + len(name) : index + len(name) + 220]
+    for line in tail.split("\n")[:5]:
+        line = line.strip(" \t,;:-–—|")
+        if not 2 <= len(line) <= 100:
+            continue
+        if is_leadership_designation(line) and rank_designation(line) <= 7:
+            if not _designation_is_incomplete(line):
+                return line
+    return ""
+
+
+def _dedupe_designation(value: str) -> str:
+    """Collapse repeated role segments produced by multiple extractors."""
+    parts = [part.strip() for part in re.split(r"\s*;\s*", value or "") if part.strip()]
+    kept: list[str] = []
+    for part in parts:
+        lowered = part.lower()
+        if any(lowered in existing.lower() for existing in kept):
+            continue
+        if _CHIEF_EXEC_RE.search(part) and any(_CHIEF_EXEC_RE.search(existing) for existing in kept):
+            continue
+        kept = [existing for existing in kept if existing.lower() not in lowered]
+        kept.append(part)
+    return "; ".join(kept)[:160]
+
+
+def _merge_candidate(base: dict, extra: dict) -> dict:
+    """Merge two mentions of the same person without losing a founder role.
+
+    A company About page often gives an operating title ("Chief Engineer") while
+    the registry says the same person is a "Founder". Keeping only the first
+    extractor's title silently demotes a founder to leadership, so founder
+    evidence wins and the operating title is retained alongside it.
+    """
+    left = str(base.get("designation") or "").strip()
+    right = str(extra.get("designation") or "").strip()
+    original_left = left
+    if _designation_has_second_person(right):
+        right = ""
+    if _designation_has_second_person(left):
+        left = ""
+    base_founder = bool(FOUNDER_DESIGNATION_RE.search(left))
+    extra_founder = bool(FOUNDER_DESIGNATION_RE.search(right))
+    left_generic = bool(_GENERIC_DESIGNATION_RE.match(left))
+    right_generic = bool(_GENERIC_DESIGNATION_RE.match(right))
+    merged = left or right or original_left
+    if right and left.lower() != right.lower():
+        if left_generic and not right_generic:
+            # A generic class label ("Founder / Executive") must not hide the
+            # actual title from the company page or registry card.
+            merged = f"Founder; {right}" if base_founder else right
+        elif right_generic and not left_generic:
+            merged = left
+        elif extra_founder and not base_founder:
+            if rank_designation(left) <= 7 and not _designation_mentions_same_exec(left, right):
+                merged = f"{right}; {left}"
+            else:
+                merged = right
+        elif base_founder and not extra_founder:
+            if rank_designation(right) <= 7 and not _designation_mentions_same_exec(left, right):
+                merged = f"{left}; {right}"
+        elif _designation_is_incomplete(right) and not _designation_is_incomplete(left):
+            merged = left
+        elif len(right) > len(left):
+            merged = right
+    base["designation"] = _dedupe_designation(merged)
+    methods: list[str] = []
+    for source in (base.get("_method"), extra.get("_method")):
+        for method in str(source or "").split("+"):
+            if method and method not in methods:
+                methods.append(method)
+    base["_method"] = "+".join(methods)
+    for key in ("profile_url", "public_email", "_registry_url", "_registry_profile_url"):
+        if not base.get(key) and extra.get(key):
+            base[key] = extra[key]
+    return base
+
+
+def _extract_yc_founders(raw_html: str) -> list[dict]:
+    """Read YC's structured "Active Founders" cards.
+
+    The registry page is a legitimate third-party source and lists every founder
+    as a card. Parsing it deterministically means a single model-recall miss can
+    no longer drop co-founders from the result.
+    """
+    if not raw_html or "/founders/" not in raw_html:
+        return []
+    try:
+        soup = BeautifulSoup(raw_html, "lxml")
+    except Exception:
+        return []
+    found: list[dict] = []
+    seen: set[str] = set()
+    for anchor in soup.find_all("a", href=True):
+        href = anchor["href"]
+        match = re.search(r"/founders/(\d+)-([a-z0-9\-]+)", href, re.IGNORECASE)
+        if not match:
+            continue
+        person_id, slug = match.group(1), match.group(2)
+        if person_id in seen:
+            continue
+        name = ""
+        span = anchor.find("span")
+        if span:
+            name = span.get_text(" ", strip=True)
+        if not name:
+            image = anchor.find("img")
+            if image and image.get("alt"):
+                name = image["alt"]
+        if not is_person_name(name):
+            name = " ".join(part.capitalize() for part in slug.split("-") if part)
+        if not is_person_name(name):
+            continue
+        # The card's first role line is the founder's own title.
+        role = "Founder"
+        node = anchor
+        for _ in range(6):
+            node = node.parent
+            if node is None:
+                break
+            card_lines = [
+                ln.strip()
+                for ln in node.get_text("\n", strip=True).split("\n")
+                if ln.strip()
+            ]
+            name_at = next(
+                (i for i, ln in enumerate(card_lines) if _find_name_index(ln, name) >= 0),
+                None,
+            )
+            if name_at is None:
+                continue
+            for line in card_lines[name_at + 1 : name_at + 4]:
+                if len(line) <= 90 and is_leadership_designation(line):
+                    role = line
+                    break
+            if role != "Founder":
+                break
+        seen.add(person_id)
+        found.append(
+            {
+                "name": name[:120],
+                "designation": role[:160],
+                "public_email": "",
+                "profile_url": f"https://www.ycombinator.com{href.split('?')[0]}"[:800],
+                "_registry_profile_url": f"https://www.ycombinator.com{href.split('?')[0]}"[:800],
+                "byline_company": "",
+            }
+        )
+    return found[:12]
+
+
+NEWS_LINK_RE = re.compile(
+    r"\b(news|newsroom|press|media|blog|announcements?|updates|stories)\b", re.IGNORECASE
+)
+
+
+def _discover_supplementary_links(
+    base_url: str, raw_html: str, limit: int = 2
+) -> list[str]:
+    """Company-owned newsroom/press links used when the main pages lack people."""
+    if not raw_html:
+        return []
+    try:
+        soup = BeautifulSoup(raw_html, "lxml")
+    except Exception:
+        return []
+    base_domain = domain_from_url(base_url)
+    found: list[str] = []
+    for anchor in soup.find_all("a", href=True):
+        label = f"{anchor.get_text(' ', strip=True)} {anchor.get('href', '')}"
+        if not NEWS_LINK_RE.search(label):
+            continue
+        href = urljoin(base_url, anchor["href"])
+        if not href.startswith("http") or domain_from_url(href) != base_domain:
+            continue
+        if re.search(r"(careers|jobs|contact|privacy|terms|login|signin)", href, re.I):
+            continue
+        if href not in found:
+            found.append(href)
+        if len(found) >= limit:
+            break
+    return found
+
+
+def _has_leadership_signal(pages: list[dict]) -> bool:
+    return any(
+        LEADERSHIP_HINTS.search(page.get("text") or "")
+        for page in pages
+        if page.get("is_company") or page.get("kind") == "registry"
+    )
 
 
 def _grade(role_rank: int, page_is_company: bool) -> str:
@@ -439,6 +1023,62 @@ def _grade(role_rank: int, page_is_company: bool) -> str:
         # Registry/listing pages are real evidence, but not the company's own site.
         return "PARTIALLY_VERIFIED"
     return "UNVERIFIED"
+
+
+def _merge_founder_rows(db: Session, company: StartupCompany, keep: Founder, other: Founder) -> None:
+    """Move the useful fields from ``other`` into ``keep`` and delete ``other``."""
+    keep.source_urls = list(
+        dict.fromkeys([*(keep.source_urls or []), *(other.source_urls or [])])
+    )[:8]
+    for attr in (
+        "public_email",
+        "unverified_email",
+        "public_profile_url",
+        "contact_page_url",
+        "contact_form_url",
+        "evidence_url",
+        "evidence_excerpt",
+        "research_notes",
+        "email_source",
+    ):
+        if not getattr(keep, attr, "") and getattr(other, attr, ""):
+            setattr(keep, attr, getattr(other, attr))
+    try:
+        company.founders.remove(other)
+        db.delete(other)
+    except Exception:
+        logger.warning("could not merge duplicate founder %s", other.name)
+    db.flush()
+
+
+def _merge_duplicate_founders(db: Session, company: StartupCompany, existing: Founder, key: str) -> Founder:
+    """Merge accent/alias duplicates that share one accent-insensitive key.
+
+    A legacy row may already store ``Andreï KLOCHKO`` while the registry supplies
+    ``Andrei Klochko``. Updating one key to the other would violate the unique
+    constraint, so the duplicates are collapsed first, keeping the row with the
+    strongest company-site evidence.
+    """
+    group = [
+        founder
+        for founder in company.founders
+        if founder is existing or _name_key(founder.name) == key
+    ]
+    if len(group) <= 1:
+        return existing
+    keep = max(
+        group,
+        key=lambda founder: (
+            bool(founder.evidence_url and "ycombinator.com" not in founder.evidence_url),
+            sum(1 for char in founder.name if ord(char) > 127),
+            GRADE_ORDER.get(founder.verification_status, 0),
+            len(founder.designation or ""),
+        ),
+    )
+    for other in group:
+        if other is not keep:
+            _merge_founder_rows(db, company, keep, other)
+    return keep
 
 
 def discover_founders(db: Session, company: StartupCompany, force: bool = False) -> dict:
@@ -546,27 +1186,49 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         raw_html, final_url = fetched
         _add_page(url, raw_html, final_url)
 
+    # If the company's own site names no leaders, check its public newsroom /
+    # press pages. Those are company-authored public sources, not guesses.
+    supplementary_urls: list[str] = []
+    if not _has_leadership_signal(pages):
+        for url in _discover_supplementary_links(home_url, home_html, limit=2):
+            if len(pages) >= MAX_PAGES:
+                break
+            if not url or url in seen:
+                continue
+            fetched = _fetch(url, "team")
+            if not fetched:
+                continue
+            raw_html, final_url = fetched
+            _add_page(url, raw_html, final_url)
+            supplementary_urls.append(final_url)
+
     company.founder_fetch_log = fetch_log[-40:]
 
     if not pages:
-        company.founder_discovery_status = "NOT_FOUND"
+        if company.founders:
+            company.founder_discovery_status = company.founder_discovery_status or "UNVERIFIED"
+        else:
+            company.founder_discovery_status = "NOT_FOUND"
         company.founder_checked_at = now
-        company.founder_checked_urls = []
+        if not company.founders:
+            company.founder_checked_urls = []
         company.founder_extraction_method = ""
         failures = sum(1 for entry in fetch_log if not entry["ok"])
         company.verification_notes = (
             (company.verification_notes or "")
             + f" Founder discovery: no company or registry page reachable ({failures}/{len(fetch_log)} fetches failed)."
+            + (" Previously verified founders were retained." if company.founders else "")
         )[:2000]
         db.flush()
         return {
             "ok": False,
-            "status": "NOT_FOUND",
+            "status": company.founder_discovery_status,
             "reason": "no pages reachable",
-            "founders": 0,
+            "founders": len(company.founders),
             "pages": [],
             "fetch_log": fetch_log,
             "extraction_method": "",
+            "diagnostics": {"stored_founders": [f.name for f in company.founders]},
         }
 
     # The fetched pages must actually belong to this company. A mis-resolved
@@ -575,23 +1237,28 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
     if name_tokens and not any(
         any(token in page["text"].lower() for token in name_tokens) for page in pages
     ):
-        company.founder_discovery_status = "NOT_FOUND"
+        if company.founders:
+            company.founder_discovery_status = company.founder_discovery_status or "UNVERIFIED"
+        else:
+            company.founder_discovery_status = "NOT_FOUND"
         company.founder_checked_at = now
         company.founder_checked_urls = [p["url"] for p in pages][:10]
         company.verification_notes = (
             (company.verification_notes or "")
             + f" Founder discovery: fetched pages never mention {company.name!r}; "
             "refusing to attribute people to this company."
+            + (" Previously verified founders were retained." if company.founders else "")
         )[:2000]
         db.flush()
         return {
             "ok": False,
-            "status": "NOT_FOUND",
+            "status": company.founder_discovery_status,
             "reason": "site does not mention the company",
             "founders": len(company.founders),
             "pages": [p["url"] for p in pages],
             "fetch_log": fetch_log,
             "extraction_method": "",
+            "diagnostics": {"stored_founders": [f.name for f in company.founders]},
         }
 
     team_first = sorted(pages, key=lambda p: 0 if p["kind"] == "team" else 1 if p["kind"] == "homepage" else 2)
@@ -604,7 +1271,7 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
     provider = get_provider()
     result = provider.structured(
         system=FOUNDER_SYSTEM,
-        user=founder_prompt(company.name, sanitize_external(combined, 14000), pages[0]["url"]),
+        user=founder_prompt(company.name, sanitize_external(combined, 16000), pages[0]["url"]),
         fallback=lambda: heuristic,
         temperature=0.1,
     )
@@ -613,14 +1280,38 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
     company.founder_extraction_method = extraction_method
     llm_people = data.get("people") if isinstance(data.get("people"), list) else []
 
+    # YC's registry card is a structured, public founder list. Parsing it
+    # deterministically keeps co-founders that a single model pass can miss.
+    registry_people: list[dict] = []
+    for page in pages:
+        if "ycombinator.com/companies/" not in page["url"]:
+            continue
+        page_people = _extract_yc_founders(page["html"])
+        for person in page_people:
+            person["_registry_url"] = page["url"]
+        registry_people.extend(page_people)
+
     candidates: list[dict] = []
-    seen_names: set[str] = set()
-    for person in [*llm_people, *heuristic["people"]]:
+    by_name: dict[str, dict] = {}
+    tagged_people = [
+        *[("llm", person) for person in llm_people],
+        *[("heuristic", person) for person in heuristic["people"]],
+        *[("registry", person) for person in registry_people],
+    ]
+    for method, person in tagged_people:
         if not isinstance(person, dict):
             continue
-        key = str(person.get("name") or "").strip().lower()
-        if key and key not in seen_names:
-            seen_names.add(key)
+        cleaned_name = _clean_person_name(str(person.get("name") or ""))
+        key = _name_key(cleaned_name)
+        if not key:
+            continue
+        person = dict(person)
+        person["name"] = cleaned_name
+        person["_method"] = method
+        if key in by_name:
+            _merge_candidate(by_name[key], person)
+        else:
+            by_name[key] = person
             candidates.append(person)
 
     contact_form_url = next(
@@ -633,13 +1324,20 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
     created = 0
     updated = 0
     kept: list[Founder] = []
-    for person in candidates[:12]:
-        name = sanitize_external(str(person.get("name") or ""), 120).strip()
+    skipped_candidates: list[dict] = []
+    for person in candidates[:20]:
+        name = sanitize_external(_clean_person_name(str(person.get("name") or "")), 120).strip()
         designation = sanitize_external(str(person.get("designation") or ""), 200).strip()
+
+        def _skip(reason: str) -> None:
+            skipped_candidates.append({"name": name, "designation": designation, "reason": reason})
+
         if not is_person_name(name) or len(name.split()) < 2:
+            _skip("not a person name")
             continue
         if _looks_like_role_phrase(name):
             logger.info("skipping %r: reads as a role phrase, not a person", name)
+            _skip("role phrase, not a person")
             continue
         if name.endswith(" Co") and designation.lower().startswith("founder"):
             # A line wrapped inside "Co-founder" must not become part of the name.
@@ -648,22 +1346,40 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             if len(name.split()) < 2:
                 # "GTM Co-Founder" is a product title, not a person.
                 logger.info("skipping %r: stripped name is a single token", name)
+                _skip("product title left a single token")
                 continue
         if designation.lower().startswith(name.lower()):
             designation = designation[len(name):].strip(" ,-–—:")
+        if _designation_is_incomplete(designation):
+            for page in team_first:
+                better = _role_line_near_name(page["text"], name)
+                if better:
+                    designation = better
+                    break
         if not is_leadership_designation(designation):
             logger.info("skipping %s: designation %r is not a leadership role", name, designation)
+            _skip("designation is not a leadership role")
             continue
-        if len(designation) > 90 or ("|" in designation and len(designation) > 40):
+        if _is_backer_only_designation(designation):
+            logger.info("skipping %s: %r is an advisor/investor role", name, designation)
+            _skip("advisor/investor role")
+            continue
+        if len(designation) > 120:
             # Marketing copy or a byline, not a job title.
             logger.info("skipping %s: designation looks like page copy", name)
+            _skip("designation looks like page copy")
             continue
-        if re.search(r"\band\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\s*,", designation):
-            # Two people were merged into one line, e.g. "Founder and Jane Doe, CTO".
+        if _designation_has_second_person(designation):
+            # Two people were merged into one line, e.g. "and Jane Doe · CTO".
             logger.info("skipping %s: designation contains a second person", name)
+            _skip("designation contains a second person")
             continue
-        # Drop a trailing lowercase handle, e.g. "Co-founder james406".
-        designation = re.sub(r"\s+[a-z][a-z0-9_]{3,}$", "", designation).strip()
+        # Drop a trailing lowercase handle such as "Co-founder james406".
+        # A plain lowercase role word ("Head of software") must not be stripped.
+        designation = re.sub(
+            r"\s+[a-z][a-z0-9_]*\d[a-z0-9_]*$", "", designation
+        ).strip()
+        designation = _dedupe_designation(designation)
         # Prefer the deterministic byline parsed from the designation; an
         # unrequested model-supplied `byline_company` must not override it.
         byline = (
@@ -671,31 +1387,58 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         ).strip()
         if byline and not _mentions_startup(byline, company.name, domain_from_url(site)):
             logger.info("skipping %s: byline names another company (%r) — likely a testimonial", name, byline)
+            _skip(f"byline names another company ({byline})")
             continue
         if rank_designation(designation) > 7:
             logger.info("skipping %s: %r is not a founder/leadership role", name, designation)
+            _skip("seniority rank is below leadership")
             continue
 
         evidence = None
         for page in team_first:
-            if name.lower() in page["text"].lower():
+            if _name_in_text(page["text"], name):
                 if _role_is_adjacent(page["text"], name, designation):
                     evidence = page
                     break
                 if evidence is None:
                     evidence = page
         if evidence is None:
+            _skip("name not found on a fetched page")
             continue
+        if _is_news_url(evidence["url"]):
+            name_tokens = _name_tokens(name)
+            surname = name_tokens[-1].lower() if name_tokens else ""
+            if surname and any(
+                len(_name_tokens(other.name)) >= 2
+                and _name_tokens(other.name)[-1].lower() == surname
+                and _name_key(other.name) != _name_key(name)
+                for other in company.founders
+            ):
+                # A press/news page is a secondary source. If it spells a
+                # founder's name differently (John vs Jean Lafleur), do not add a
+                # second person while a primary-source founder shares the surname.
+                logger.info(
+                    "skipping %s: press-page name variant of an already evidenced founder", name
+                )
+                _skip("press-page name variant of an already evidenced founder")
+                continue
         if _is_investor_or_advisor(evidence["text"], name, designation):
             logger.info(
                 "skipping %s: %r sits in an investors/advisors section", name, designation
             )
+            _skip("name sits in an investors/advisors section")
             continue
-        if _in_backer_section(evidence["text"], name):
+        html_backer = _in_backer_section_html(evidence["html"], name)
+        text_backer = _in_backer_section(evidence["text"], name)
+        explicit_company_role = bool(
+            FOUNDER_DESIGNATION_RE.search(designation) or _EXEC_DESIGNATION_RE.search(designation)
+        )
+        if html_backer is True or (html_backer is None and text_backer and not explicit_company_role):
             logger.info(
                 "skipping %s: nearest heading above the name is an advisors/investors section",
                 name,
             )
+            _skip("nearest heading is an advisors/investors section")
             continue
 
         role_rank = rank_designation(designation)
@@ -704,11 +1447,17 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         # Identity is graded by `grade`; the designation is only VERIFIED when
         # the role text sits next to the name in the fetched excerpt.
         designation_status = "VERIFIED" if role_adjacent else "PARTIALLY_VERIFIED"
-        email = str(person.get("public_email") or "").strip().lower()
-        email_on_page = bool(email) and email in {e.lower() for e in _emails_from_html(evidence["html"])}
-        profile_url = _profile_url_from_html(evidence["html"], name)
+        block_email, block_profile = _person_contacts(evidence["html"], name)
+        email = sanitize_external(str(person.get("public_email") or ""), 320).strip().lower()
+        if email and email != block_email:
+            # A model-supplied address is only accepted when the same address is
+            # published inside this person's own block on the evidence page.
+            email = ""
+        profile_url = block_profile or str(
+            person.get("_registry_profile_url") or person.get("profile_url") or ""
+        ).strip()[:800]
 
-        if email_on_page and is_likely_personal_email(email):
+        if email and is_likely_personal_email(email):
             contact_status = "VERIFIED_PUBLIC_EMAIL"
             email_status = "public_listed"
         elif general_email:
@@ -724,8 +1473,15 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             contact_status = "CONTACT_NOT_FOUND"
             email_status = "unavailable"
 
-        normalized = re.sub(r"\s+", " ", name.lower())
-        existing = next((f for f in company.founders if f.name_normalized == normalized), None)
+        normalized = _name_key(name)
+        existing = next(
+            (
+                f
+                for f in company.founders
+                if f.name_normalized == normalized or _name_key(f.name) == normalized
+            ),
+            None,
+        )
         if existing is None:
             existing = Founder(
                 startup_id=company.id,
@@ -739,6 +1495,8 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             created += 1
         else:
             updated += 1
+            existing = _merge_duplicate_founders(db, company, existing, normalized)
+            existing.name_normalized = normalized
 
         existing.designation = designation or existing.designation
         existing.company = company.name
@@ -746,8 +1504,7 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         existing.official_website = (site or company.website)[:600]
         existing.verification_status = grade
         existing.designation_verification_status = designation_status
-        existing.profile_verification_status = "VERIFIED" if profile_url else "NOT_FOUND"
-        existing.extraction_method = extraction_method
+        existing.extraction_method = str(person.get("_method") or extraction_method)[:30]
         existing.evidence_url = evidence["url"][:800]
         existing.evidence_excerpt = _excerpt(evidence["text"], name)
         existing.source_urls = list(dict.fromkeys([*(existing.source_urls or []), evidence["url"]]))[:8]
@@ -756,9 +1513,9 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         existing.verified = grade == "VERIFIED"
         if profile_url:
             existing.public_profile_url = profile_url
-        else:
-            # Do not keep a profile link that this pass could not attribute.
-            existing.public_profile_url = ""
+            existing.profile_verification_status = "VERIFIED"
+        elif not existing.public_profile_url:
+            existing.profile_verification_status = "NOT_FOUND"
         existing.contact_page_url = (contact_page_url or existing.contact_page_url or "")[:800]
         existing.contact_form_url = (contact_form_url or existing.contact_form_url or "")[:800]
         existing.contact_status = contact_status
@@ -806,14 +1563,14 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         db.flush()
         kept.append(existing)
 
-    # Drop pipeline-owned rows that this pass could no longer evidence (stale or
-    # testimonial contacts), so a company's founder list matches its evidence.
-    # A row is kept when its name still appears on a fetched page with a
-    # leadership context: model recall varies between passes, and pruning on
-    # mere omission made the same person flap in and out of the database.
-    # User-confirmed emails are never pruned.
+    # Pruning policy: a previously verified founder is never removed because a
+    # single discovery pass failed to re-extract them. A page fetch can fail, a
+    # model can omit a co-founder, or a site can rearrange its team grid; none of
+    # those is evidence that the person is no longer a founder. Rows are removed
+    # only when this pass found *contradicting* evidence (a testimonial byline for
+    # another company, or a name/role phrase sitting in an advisors/investors
+    # section), or when an unverified pipeline row is no longer evidenced at all.
     kept_ids = {f.id for f in kept if f.id}
-    combined_lower = combined.lower()
     for stale in list(company.founders):
         if stale.id in kept_ids:
             continue
@@ -825,26 +1582,89 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         )
         if not (pipeline_owned or unverified_stale):
             continue
+
+        if _is_news_url(stale.evidence_url):
+            stale_tokens = _name_tokens(stale.name)
+            surname = stale_tokens[-1].lower() if stale_tokens else ""
+            alias_target = next(
+                (
+                    other
+                    for other in company.founders
+                    if other is not stale
+                    and not _is_news_url(other.evidence_url or "")
+                    and len(_name_tokens(other.name)) >= 2
+                    and _name_tokens(other.name)[-1].lower() == surname
+                    and _name_key(other.name) != _name_key(stale.name)
+                ),
+                None,
+            )
+            if alias_target is not None:
+                # A press page spelled the founder's name differently (John vs
+                # Jean Lafleur). Fold the secondary-source spelling into the
+                # primary-source row instead of keeping two founders.
+                logger.info(
+                    "merging press-page name variant %s into %s",
+                    stale.name,
+                    alias_target.name,
+                )
+                _merge_founder_rows(db, company, alias_target, stale)
+                continue
+
         stale_byline = _attribution_company(stale.designation)
-        still_evidenced = (
-            len(stale.name.split()) >= 2
-            and stale.name.lower() in combined_lower
-            and not _looks_like_role_phrase(stale.name)
-            and not _in_backer_section(combined, stale.name)
-            and not _is_investor_or_advisor(combined, stale.name, stale.designation)
-            and not (
+        previously_verified = stale.verification_status in {"VERIFIED", "PARTIALLY_VERIFIED"} and bool(
+            stale.evidence_url
+        )
+        html_backer: bool | None = None
+        for page in pages:
+            if not _name_in_text(page["text"], stale.name):
+                continue
+            html_backer = _in_backer_section_html(page["html"], stale.name)
+            if html_backer is not None:
+                break
+        stale_explicit_role = bool(
+            FOUNDER_DESIGNATION_RE.search(stale.designation or "")
+            or _EXEC_DESIGNATION_RE.search(stale.designation or "")
+        )
+        text_backer = _in_backer_section(combined, stale.name)
+        backer_evidence = html_backer is True or (
+            html_backer is None and text_backer and not stale_explicit_role
+        )
+        contradicted = (
+            not is_person_name(stale.name)
+            or _looks_like_role_phrase(stale.name)
+            or backer_evidence
+            or _is_investor_or_advisor(combined, stale.name, stale.designation)
+            or (not previously_verified and _is_backer_only_designation(stale.designation))
+            or _name_is_testimonial_for_other_company(combined, stale.name, company.name, site)
+            or bool(
                 stale_byline
                 and not _mentions_startup(stale_byline, company.name, domain_from_url(site))
             )
         )
-        if still_evidenced:
+        if contradicted:
+            try:
+                company.founders.remove(stale)
+                db.delete(stale)
+                db.flush()
+            except Exception:
+                db.rollback()
+                logger.warning("could not remove contradicted founder %s", stale.name)
+            continue
+        if previously_verified or _name_in_text(combined, stale.name):
+            note = stale.research_notes or ""
+            if "Retained across a discovery miss" not in note:
+                stale.research_notes = (
+                    note
+                    + " Retained across a discovery miss: this pass did not re-extract the person, "
+                    "but a missing fetch/extraction is not evidence against a previously verified founder."
+                )[:2000]
             logger.info(
-                "keeping %s: the fetched pages still name this person, even though the "
-                "extractor omitted them in this pass",
+                "keeping %s: previously verified and not contradicted by this pass",
                 stale.name,
             )
             kept.append(stale)
             continue
+
         try:
             company.founders.remove(stale)
             db.delete(stale)
@@ -877,4 +1697,28 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         "fetch_log": fetch_log,
         "extraction_method": extraction_method,
         "ai_mode": result.mode,
+        "diagnostics": {
+            "llm_people": [
+                _clean_person_name(str(p.get("name") or ""))
+                for p in llm_people
+                if isinstance(p, dict)
+            ],
+            "llm_people_detail": [
+                {
+                    "name": _clean_person_name(str(p.get("name") or "")),
+                    "designation": str(p.get("designation") or ""),
+                }
+                for p in llm_people
+                if isinstance(p, dict)
+            ],
+            "heuristic_people_detail": [
+                {"name": p["name"], "designation": p["designation"]}
+                for p in heuristic["people"]
+            ],
+            "heuristic_people": [p["name"] for p in heuristic["people"]],
+            "registry_people": [p["name"] for p in registry_people],
+            "stored_founders": [f.name for f in kept],
+            "skipped_candidates": skipped_candidates,
+            "supplementary_sources": supplementary_urls,
+        },
     }

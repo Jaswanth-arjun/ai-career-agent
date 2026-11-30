@@ -175,6 +175,70 @@ def test_sync_repositories_builds_evidence(db, user_session, monkeypatch):
     assert repo.analysis_status == "analyzed"
 
 
+def test_sync_catalogues_every_repository(db, user_session, monkeypatch):
+    """All repositories are stored; full evidence is fetched in bounded batches."""
+    import app.services.github_service as gh
+
+    user = factories.get_user(db, user_session["email"])
+    account = GitHubAccount(user_id=user.id, login="Jaswanth-arjun")
+    db.add(account)
+    db.flush()
+
+    class ManyRepos(FakeGitHubClient):
+        def list_repos(self, login=None):
+            return [
+                {
+                    **REPO_PAYLOAD,
+                    "id": i,
+                    "name": f"repo-{i}",
+                    "full_name": f"Jaswanth-arjun/repo-{i}",
+                    "stargazers_count": i,
+                }
+                for i in range(1, 6)
+            ]
+
+    monkeypatch.setattr(gh, "GitHubClient", ManyRepos)
+    stats = gh.sync_repositories(db, account, limit=1)
+    db.commit()
+
+    repos = list(account.repositories)
+    assert stats["fetched"] == 5
+    assert stats["total"] == 5
+    assert len(repos) == 5
+    assert stats["detail_synced"] == 1
+    assert stats["detail_pending"] == 4
+    assert len([r for r in repos if r.readme_excerpt]) == 1
+
+
+def test_repository_can_be_removed_and_restored(client, auth, db, user_session):
+    user = factories.get_user(db, user_session["email"])
+    keep = factories.add_project(db, user.id, "keep-me", ["React"], quality=80)
+    junk = factories.add_project(db, user.id, "forked-lib", ["JavaScript"], is_fork=True, quality=40)
+    db.commit()
+
+    removed = client.post(f"/api/github/repositories/{junk.id}/exclude", headers=auth)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["repository"]["is_excluded"] is True
+    assert removed.json()["summary"]["excluded"] == 1
+
+    # The removed repository stays in the catalogue but out of the portfolio.
+    listed = client.get("/api/github/repositories", headers=auth).json()
+    assert {r["name"] for r in listed["repositories"]} == {"keep-me", "forked-lib"}
+    assert listed["summary"] == {"total": 2, "included": 1, "excluded": 1, "analyzed": 1}
+
+    analysis = client.get("/api/github/analysis", headers=auth).json()
+    assert [p["repository"]["name"] for p in analysis["projects"]] == [keep.name]
+    assert analysis["summary"]["excluded"] == 1
+
+    restored = client.post(f"/api/github/repositories/{junk.id}/include", headers=auth)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["repository"]["is_excluded"] is False
+    assert len(client.get("/api/github/analysis", headers=auth).json()["projects"]) == 2
+
+    missing = client.post("/api/github/repositories/does-not-exist/exclude", headers=auth)
+    assert missing.status_code == 404
+
+
 def test_github_status_defaults(client, auth):
     resp = client.get("/api/github/status", headers=auth)
     assert resp.status_code == 200

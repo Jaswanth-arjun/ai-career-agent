@@ -188,6 +188,8 @@ def build_snapshot(profile: CandidateProfile) -> CandidateSnapshot:
     account = profile.user.github_account if profile.user else None
     if account:
         for repo in account.repositories:
+            if repo.is_excluded:
+                continue
             intel = repo.intelligence
             if intel is None:
                 continue
