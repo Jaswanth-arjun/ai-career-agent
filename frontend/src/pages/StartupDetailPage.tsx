@@ -404,6 +404,17 @@ export default function StartupDetailPage() {
 
         <Card>
           <CardTitle action={<Badge>{founders.length}</Badge>}>Founders & contacts</CardTitle>
+          {data.public_email && (
+            <p className="mb-2 rounded-xl border border-ink-700/70 px-3 py-2 text-[11px] text-slate-300">
+              Company contact address:{" "}
+              <a href={`mailto:${data.public_email}`} className="text-brand-300 hover:text-brand-200">
+                {data.public_email}
+              </a>
+              <span className="text-slate-500">
+                {" "}— published address found by discovery, not a personal founder email.
+              </span>
+            </p>
+          )}
           {founders.length === 0 ? (
             <EmptyState
               icon={Users}

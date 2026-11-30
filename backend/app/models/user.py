@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import GUID, Base, JSONType, TimestampMixin, UUIDMixin
@@ -48,6 +48,11 @@ class UserSettings(Base, UUIDMixin, TimestampMixin):
     notify_email_channel: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     auto_generate_emails: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Opt-in: the daily run approves and sends its own drafts to published
+    # addresses. Off by default; the approval gate stays for manual drafts.
+    auto_send_outreach: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
     auto_generate_min_score: Mapped[int] = mapped_column(Integer, default=70, nullable=False)
     email_signature: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)

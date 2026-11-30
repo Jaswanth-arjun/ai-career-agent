@@ -317,13 +317,24 @@ function DraftView({ id }: { id: string }) {
         </div>
       )}
 
+      {draft.delivery_channel === "company_email" && draft.recipient_email && draft.status !== "sent" && (
+        <div className="flex items-start gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/5 px-4 py-3 text-sm text-brand-100">
+          <Mail className="mt-0.5 h-4 w-4 shrink-0 text-brand-300" />
+          <div>
+            This goes to <strong>{draft.recipient_email}</strong>, the company's published contact address — not a
+            named founder's personal email. Review, approve, then send; nothing is delivered before that.
+          </div>
+        </div>
+      )}
+
       {!draft.recipient_email && draft.status !== "sent" && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-100">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
           <div>
             <p>
-              No verified recipient email yet. Delivery channel: <strong>{draft.delivery_channel}</strong>. Add a
-              publicly listed or personally verified address on the{" "}
+              No recipient email yet. Delivery channel: <strong>{draft.delivery_channel}</strong>. Discovery found no
+              published founder email or company contact address for this startup. Run research on the company page,
+              or add a publicly listed / personally verified founder address on the{" "}
               <Link to="/founders" className="underline">
                 Founder Contacts
               </Link>{" "}

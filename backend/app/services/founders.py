@@ -59,7 +59,8 @@ ROLE_RANK = [
         r"\bcfo\b|\bchief financial\b|\bcpo\b|\bchief product\b|\bcmo\b|\bchief marketing\b|"
         r"\bcro\b|\bchief revenue\b|\bchief information\b|\bchief data\b|"
         r"\bchief scientific\b|\bchief medical\b|\bchief human resources\b|\bchro\b|"
-        r"\bchief people\b|\bpresident\b|\bmanaging director\b|\bgeneral counsel\b"),
+        r"\bchief people\b|\bpresident\b|\bmanaging director\b|\bgeneral counsel\b|"
+        r"\bgeschäftsführer(in)?\b|\bgeschaeftsfuehrer(in)?\b"),
     (4, r"\bchief\b|\bvp\b|\bvice president\b|\bhead of\b|\bdirector\b|"
         r"\bengineering manager\b|\bchair(?:man|woman|person)?\b|\bowner\b"),
     (5, r"\bhiring manager\b|\btalent\b|\brecruit\w*\b|\bpeople ops\b"),
@@ -87,15 +88,78 @@ TARGET_PAGES = [
     "/founders",
     "/contact",
     "/contact-us",
+    "/contact/",
+    "/about/contact",
+    "/company/contact",
+    "/kontakt",
+    "/support",
+    # Legal/imprint pages are where EU companies must publish a reachable
+    # address (German Impressum, French mentions légales, Spanish aviso legal).
+    "/impressum",
+    "/imprint",
+    "/legal-notice",
+    "/legal/imprint",
+    "/legal/impressum",
+    "/mentions-legales",
+    "/aviso-legal",
     "/careers",
 ]
-MAX_PAGES = 12
+MAX_PAGES = 16
 
 LEADERSHIP_HINTS = re.compile(
     r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|cfo|chief|vp\b|head of|engineering manager|"
-    r"hiring manager|recruiter|talent|people ops|tech lead|director|owner|president)\b",
+    r"hiring manager|recruiter|talent|people ops|tech lead|director|owner|president|"
+    r"managing director|geschäftsführer(in)?|geschaeftsfuehrer(in)?)\b",
     re.IGNORECASE,
 )
+
+# Addresses people publish that are reachable but must never be used as a
+# founder's personal contact.
+_UNUSABLE_EMAIL_LOCALS = {
+    "noreply", "no-reply", "donotreply", "do-not-reply", "bounce", "bounces",
+    "unsubscribe", "abuse", "security", "postmaster", "webmaster", "privacy",
+    "datenschutz", "legal", "impressum", "hostmaster", "u003", "your", "youremail",
+    "email", "name", "username", "user", "test", "example", "sentry",
+}
+_UNUSABLE_EMAIL_DOMAINS = {
+    "example.com", "example.org", "example.net", "domain.com", "email.com",
+    "yourdomain.com", "sentry.io", "sentry-next.wixpress.com", "wixpress.com",
+    "squarespace.com", "wordpress.com", "godaddy.com", "cloudflare.com",
+    "sentry.wixpress.com", "mysite.com", "site.com",
+}
+_SENTRY_LOCAL_RE = re.compile(r"^(?:[0-9a-f]{6,}|u00[0-9a-f]+|uuid)", re.IGNORECASE)
+
+# Preferred local parts when a company publishes several addresses.
+_GENERAL_EMAIL_PRIORITY = [
+    "hello", "hi", "contact", "info", "kontakt", "team", "office", "mail",
+    "enquiries", "inquiries", "general", "support", "careers", "jobs", "hr",
+    "recruiting", "talent", "founders", "founder", "press", "media", "sales",
+]
+
+
+def _is_usable_contact_email(email: str) -> bool:
+    """Reject placeholders, asset filenames and uncontactable mailboxes."""
+    value = (email or "").strip().lower()
+    if not EMAIL_RE.fullmatch(value):
+        return False
+    local, _, domain = value.partition("@")
+    if not local or not domain or "." not in domain:
+        return False
+    if domain in _UNUSABLE_EMAIL_DOMAINS or local in _UNUSABLE_EMAIL_LOCALS:
+        return False
+    if _SENTRY_LOCAL_RE.match(local):
+        return False
+    if value.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")):
+        return False
+    return True
+
+
+def _general_email_rank(email: str) -> int:
+    local = (email or "").split("@")[0].lower()
+    try:
+        return _GENERAL_EMAIL_PRIORITY.index(local)
+    except ValueError:
+        return len(_GENERAL_EMAIL_PRIORITY)
 
 NON_NAME_PHRASES = {
     "active founders", "active founder", "former founders", "former founder",
@@ -384,10 +448,13 @@ def _discover_team_links(base_url: str, raw_html: str) -> list[str]:
         if re.search(r"\b(press|news|newsroom|blog|media|careers|jobs|privacy|terms|login)\b", combined):
             continue
         if not re.search(
-            r"\b(about|team|company|people|leadership|founders?|our story|who we are|contact)\b",
+            r"\b(about|team|company|people|leadership|founders?|our story|who we are|contact|"
+            r"imprint|impressum|legal|kontakt|support|mentions légales)\b",
             visible,
         ) and not re.search(
-            r"/(about|team|people|leadership|founders|company|our-team|who-we-are)(/|$)", href_raw
+            r"/(about|team|people|leadership|founders|company|our-team|who-we-are|contact|"
+            r"imprint|impressum|legal|legal-notice|kontakt|support|mentions-legales|aviso-legal)(/|$)",
+            href_raw,
         ):
             continue
         href = urljoin(base_url, anchor["href"])
@@ -450,6 +517,7 @@ def heuristic_people(text: str, emails: list[str]) -> list[dict]:
     role_re = re.compile(
         r"\b(co[- ]?founder|founder|ceo|cto|coo|cpo|cfo|cmo|cro|chro|chief [a-z ]+|"
         r"president|vp [a-z ]+|vice president|head of [a-z ]+|managing director|"
+        r"geschäftsführer(?:in)?|geschaeftsfuehrer(?:in)?|"
         r"engineering manager|hiring manager|recruiter|talent [a-z ]*|director [a-z ]*|"
         r"chair(?:man|woman|person)?|owner|general counsel)\b",
         re.IGNORECASE,
@@ -476,8 +544,34 @@ def heuristic_people(text: str, emails: list[str]) -> list[dict]:
             }
         )
 
+    # Legal pages name every director on one line, separated by commas:
+    #   "Vertreten durch die Geschäftsführer: Jakob Bodenmüller, Yukio Iwamoto"
+    # That is still a verbatim, evidence-backed list of the company's leaders.
+    group_re = re.compile(
+        r"^.{0,120}?\b(geschäftsführer(?:in)?|geschaeftsfuehrer(?:in)?|managing directors?|"
+        r"co[- ]?founders?|founders?)\b[^:]{0,40}:\s*(.+)$",
+        re.IGNORECASE,
+    )
+
+    def _add_group(line: str) -> bool:
+        match = group_re.match(line)
+        if not match:
+            return False
+        role = match.group(1).strip()
+        added = False
+        for part in re.split(r",|;|/|\bund\b|\band\b|&", match.group(2)):
+            candidate = _clean_person_name(
+                re.split(r"\b(?:Anschrift|Adresse|Firmensitz|Registergericht|Postanschrift)\b", part)[0]
+            )
+            if is_person_name(candidate):
+                _add(candidate, role)
+                added = True
+        return added
+
     for i, line in enumerate(lines[:3000]):
         if len(line) > 200:
+            continue
+        if group_re.match(line) and _add_group(line):
             continue
         if role_re.search(line):
             # "Name — Role", "Name, Role", "Name | Role"
@@ -737,6 +831,21 @@ def _email_belongs_to_person(email: str, name: str) -> bool:
     return bool(first) and first in local and (last[:3] in local or local == first)
 
 
+def _email_matches_surname(email: str, name: str) -> bool:
+    """True when the mailbox contains this person's surname.
+
+    Imprint and card layouts often publish ``m.mustermann@`` or
+    ``mustermann@`` without the first name. Used only for an address found
+    inside the person's own block, never for a page-wide address.
+    """
+    tokens = [t.lower() for t in _name_tokens(name)]
+    if len(tokens) < 2:
+        return False
+    local = re.sub(r"[^a-z]", "", (email or "").split("@")[0].lower())
+    surname = re.sub(r"[^a-z]", "", tokens[-1])
+    return len(surname) >= 4 and surname in local
+
+
 def _person_contacts(raw_html: str, name: str) -> tuple[str, str]:
     """Public email and profile link found inside this person's own page block.
 
@@ -748,11 +857,17 @@ def _person_contacts(raw_html: str, name: str) -> tuple[str, str]:
     block_html = str(block) if block is not None else ""
     email = ""
     for candidate in _emails_from_html(block_html):
-        if is_likely_personal_email(candidate) and _email_belongs_to_person(candidate, name):
+        if not _is_usable_contact_email(candidate):
+            continue
+        if is_likely_personal_email(candidate) and (
+            _email_belongs_to_person(candidate, name) or _email_matches_surname(candidate, name)
+        ):
             email = candidate
             break
     if not email:
         for candidate in _emails_from_html(raw_html):
+            if not _is_usable_contact_email(candidate):
+                continue
             if is_likely_personal_email(candidate) and _email_belongs_to_person(candidate, name):
                 email = candidate
                 break
@@ -1318,8 +1433,29 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         (p["url"] for p in pages if _has_contact_form(p["html"])), ""
     )
     contact_page_url = next((p["url"] for p in pages if _is_contact_url(p["url"])), "")
-    company_emails = list(dict.fromkeys(e for p in pages if p["is_company"] for e in _emails_from_html(p["html"])))
-    general_email = next((e for e in company_emails if not is_likely_personal_email(e)), "")
+    # A company's own published address (contact/imprint pages). It is a real,
+    # reachable mailbox, so it is stored as a *company* address — never as a
+    # founder's personal email.
+    general_pairs: list[tuple[str, str]] = []
+    seen_general: set[str] = set()
+    for page in pages:
+        if not page["is_company"]:
+            continue
+        for candidate in _emails_from_html(page["html"]):
+            if candidate in seen_general or not _is_usable_contact_email(candidate):
+                continue
+            if is_likely_personal_email(candidate):
+                continue
+            seen_general.add(candidate)
+            general_pairs.append((candidate, page["url"]))
+    general_email, general_email_source = "", ""
+    if general_pairs:
+        general_email, general_email_source = min(
+            general_pairs, key=lambda pair: (_general_email_rank(pair[0]), len(pair[0]))
+        )
+        if not company.public_email:
+            company.public_email = general_email[:320]
+            company.email_source = general_email_source[:300]
 
     created = 0
     updated = 0
@@ -1457,7 +1593,7 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
             person.get("_registry_profile_url") or person.get("profile_url") or ""
         ).strip()[:800]
 
-        if email and is_likely_personal_email(email):
+        if email and is_likely_personal_email(email) and _is_usable_contact_email(email):
             contact_status = "VERIFIED_PUBLIC_EMAIL"
             email_status = "public_listed"
         elif general_email:

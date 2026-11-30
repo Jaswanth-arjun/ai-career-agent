@@ -57,6 +57,48 @@ def test_generate_email_requires_verified_recipient(db, user_session):
         approve_email(db, user, draft)
 
 
+def test_draft_falls_back_to_the_company_published_email(db, user_session):
+    """No founder email, but the company publishes one -> sendable, labelled."""
+    user = factories.get_user(db, user_session["email"])
+    factories.make_profile(db, user.id, skills=["Python", "React"])
+    company, founder, job = _company_with_founder(db, "Company Mail Co", email="")
+    company.public_email = "hello@companymail.test"
+    company.email_source = "https://example-startup.test/contact"
+    factories.add_project(db, user.id, "RecoverIQ Pro", ["React"], description="Recovery dashboard")
+    db.commit()
+    db.expire_all()
+    user = factories.get_user(db, user_session["email"])
+
+    draft = generate_email(db, user, company.id, mode="job_opening")
+    db.commit()
+    assert draft.recipient_email == "hello@companymail.test"
+    assert draft.delivery_channel == "company_email"
+    assert draft.recipient_name == "Company Mail Co"
+    assert draft.recipient_designation == "Company contact"
+    assert draft.status == "pending_approval"
+
+    # The approval gate still applies, and the address is accepted for sending.
+    approve_email(db, user, draft)
+    db.commit()
+    assert draft.status == "approved"
+
+
+def test_founder_email_wins_over_the_company_address(db, user_session):
+    user = factories.get_user(db, user_session["email"])
+    factories.make_profile(db, user.id, skills=["Python", "React"])
+    company, founder, _ = _company_with_founder(db, "Direct Mail Co", email="asha@directmail.test")
+    company.public_email = "hello@directmail.test"
+    factories.add_project(db, user.id, "RecoverIQ Pro", ["React"], description="Recovery dashboard")
+    db.commit()
+    db.expire_all()
+    user = factories.get_user(db, user_session["email"])
+
+    draft = generate_email(db, user, company.id, mode="founder_outreach")
+    db.commit()
+    assert draft.recipient_email == "asha@directmail.test"
+    assert draft.delivery_channel == "email"
+
+
 def test_generate_approve_and_simulate_send(db, user_session):
     user = factories.get_user(db, user_session["email"])
     factories.make_profile(db, user.id, skills=["Python", "React", "FastAPI"])
@@ -207,3 +249,22 @@ def test_send_blocks_unverified_recipient(client, auth, db, user_session):
     resp = client.post(f"/api/emails/{draft['id']}/send", headers=auth)
     assert resp.status_code == 400
     assert "cannot be sent" in resp.json()["detail"].lower() or "recipient" in resp.json()["detail"].lower()
+
+
+def test_settings_persists_auto_send_outreach(client, auth):
+    initial = client.get("/api/settings", headers=auth)
+    assert initial.status_code == 200
+    assert initial.json()["settings"]["auto_send_outreach"] is False
+
+    updated = client.put(
+        "/api/settings",
+        json={"auto_generate_emails": True, "auto_send_outreach": True},
+        headers=auth,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["settings"]["auto_generate_emails"] is True
+    assert updated.json()["settings"]["auto_send_outreach"] is True
+
+    fetched = client.get("/api/settings", headers=auth)
+    assert fetched.status_code == 200
+    assert fetched.json()["settings"]["auto_send_outreach"] is True

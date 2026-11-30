@@ -658,3 +658,95 @@ def test_stored_testimonial_row_is_pruned_on_reverification(db, monkeypatch):
     db.commit()
 
     assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 0
+
+
+def test_company_published_email_is_found_on_the_contact_page(db, monkeypatch):
+    """A shared company mailbox is stored on the company, not on a founder."""
+    company = _company(db)
+    contact = (
+        "<html><body><h1>Contact Acme</h1>"
+        "<p>Reach the team any time; we answer within two business days.</p>"
+        f'<a href="mailto:hello@{company.domain}">hello@{company.domain}</a>'
+        f'<a href="mailto:noreply@{company.domain}">noreply@{company.domain}</a>'
+        "</body></html>"
+    )
+    _mock_http(
+        monkeypatch,
+        {company.website: HOME_HTML, f"{company.website}/contact": contact},
+    )
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert company.public_email == f"hello@{company.domain}"
+    assert company.email_source == f"{company.website}/contact"
+    assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 0
+
+
+def test_placeholder_addresses_are_not_stored_as_the_company_email(db, monkeypatch):
+    company = _company(db)
+    contact = (
+        "<html><body><h1>Contact Acme</h1>"
+        "<p>Acme support page.</p>"
+        '<a href="mailto:your@email.com">your@email.com</a>'
+        '<a href="mailto:u003eabc@sentry.io">u003eabc@sentry.io</a>'
+        "</body></html>"
+    )
+    _mock_http(
+        monkeypatch,
+        {company.website: HOME_HTML, f"{company.website}/contact": contact},
+    )
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert company.public_email == ""
+
+
+def test_imprint_page_publishes_the_managing_directors_email(db, monkeypatch):
+    """EU legal pages (Impressum) are crawled and their contact block is parsed."""
+    company = _company(db)
+    imprint = (
+        "<html><body><h1>Impressum</h1><p>Acme builds widgets for industrial manufacturers.</p>"
+        "<h2>Vertreten durch</h2>"
+        "<p>Max Mustermann</p><p>Geschäftsführer</p>"
+        f'<a href="mailto:max.mustermann@{company.domain}">max.mustermann@{company.domain}</a>'
+        "</body></html>"
+    )
+    _mock_http(
+        monkeypatch,
+        {company.website: HOME_HTML, f"{company.website}/impressum": imprint},
+    )
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+    assert founder.name == "Max Mustermann"
+    assert founder.evidence_url == f"{company.website}/impressum"
+    assert founder.public_email == f"max.mustermann@{company.domain}"
+    assert founder.email_verification_status == "public_listed"
+    assert founder.contact_status == "VERIFIED_PUBLIC_EMAIL"
+
+
+def test_directors_listed_on_one_imprint_line_are_all_extracted(db, monkeypatch):
+    """"Vertreten durch die Geschäftsführer: A, B, C" yields three founders."""
+    company = _company(db)
+    imprint = (
+        "<html><body><h1>Impressum</h1><p>Acme builds widgets for industrial manufacturers.</p>"
+        "<p>Vertreten durch die Geschäftsführer: Jakob Bodenmüller, Yukio Iwamoto, Bastian Pieper</p>"
+        "<p>Firmensitz: München</p>"
+        f'<a href="mailto:help@{company.domain}">help@{company.domain}</a>'
+        "</body></html>"
+    )
+    _mock_http(
+        monkeypatch,
+        {company.website: HOME_HTML, f"{company.website}/impressum": imprint},
+    )
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    names = {f.name for f in db.query(Founder).filter(Founder.startup_id == company.id).all()}
+    assert names == {"Jakob Bodenmüller", "Yukio Iwamoto", "Bastian Pieper"}
+    assert company.public_email == f"help@{company.domain}"

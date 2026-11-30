@@ -92,6 +92,13 @@ def _add_missing_columns() -> None:
             "is_excluded": "BOOLEAN NOT NULL DEFAULT FALSE",
             "excluded_at": "TIMESTAMP",
         },
+        "startup_companies": {
+            "public_email": "VARCHAR(320) NOT NULL DEFAULT ''",
+            "email_source": "VARCHAR(300) NOT NULL DEFAULT ''",
+        },
+        "user_settings": {
+            "auto_send_outreach": "BOOLEAN NOT NULL DEFAULT FALSE",
+        },
     }
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())

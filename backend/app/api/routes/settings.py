@@ -61,6 +61,7 @@ def update_settings(
         "notify_replies",
         "notify_email_channel",
         "auto_generate_emails",
+        "auto_send_outreach",
         "auto_generate_min_score",
         "email_signature",
         "timezone",

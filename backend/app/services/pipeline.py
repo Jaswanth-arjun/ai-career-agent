@@ -42,7 +42,32 @@ logger = logging.getLogger(__name__)
 
 MAX_RESEARCH_PER_RUN = 14
 MAX_FOUNDERS_PER_RUN = 10
-MAX_AUTO_EMAILS_PER_USER = 3
+# Upper bound on drafts produced by one daily run per user; the user's own
+# daily_email_limit still caps how many can actually be sent that day.
+MAX_AUTO_DRAFTS_PER_USER = 10
+
+
+def contactable_recipients(company: StartupCompany) -> list[tuple[str | None, str]]:
+    """Every published address worth writing to at this startup.
+
+    Verified founder/co-founder emails first, then the company's own published
+    mailbox. Nothing is inferred: an address must already be stored with a
+    public/user verification status.
+    """
+    recipients: list[tuple[str | None, str]] = []
+    seen: set[str] = set()
+    for founder in sorted(company.founders, key=lambda f: (f.seniority_rank, f.name)):
+        email = (founder.public_email or "").strip().lower()
+        if not email or email in seen:
+            continue
+        if founder.email_verification_status not in {"public_listed", "user_verified"}:
+            continue
+        seen.add(email)
+        recipients.append((founder.id, email))
+    company_email = (company.public_email or "").strip().lower()
+    if company_email and "@" in company_email and company_email not in seen:
+        recipients.append((None, company_email))
+    return recipients
 
 
 def source_registry() -> list[dict[str, Any]]:
@@ -381,9 +406,119 @@ def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_
     return stats
 
 
+def _maybe_auto_send(db: Session, user: User, draft, prefs, daily_cap: int, stats: dict[str, Any]) -> None:
+    """Approve and send a pipeline draft when the user opted in."""
+    from app.services.emails import approve_email, count_sent_today
+    from app.services.gmail import GmailError, send_draft
+
+    if prefs is None or not getattr(prefs, "auto_send_outreach", False):
+        return
+    if not draft.recipient_email:
+        return
+    if count_sent_today(db, user.id) >= daily_cap:
+        return
+    try:
+        # Savepoint: a rejected send must not discard this user's other drafts.
+        with db.begin_nested():
+            approve_email(db, user, draft)
+            send_draft(db, user, draft)
+        stats["auto_sent"] = stats.get("auto_sent", 0) + 1
+    except (ValueError, PermissionError, GmailError) as exc:
+        logger.info("auto-send skipped for draft %s: %s", draft.id, exc)
+
+
+def _auto_draft_for_user(db: Session, user: User, prefs, stats: dict[str, Any]) -> int:
+    """Draft outreach to every published address at each new matching startup."""
+    from app.models import CandidateStartupMatch, EmailDraft
+    from app.services.emails import generate_email
+
+    threshold = prefs.auto_generate_min_score or 70
+    daily_cap = (prefs.daily_email_limit if prefs else settings.max_daily_emails) or settings.max_daily_emails
+    budget = min(daily_cap, MAX_AUTO_DRAFTS_PER_USER)
+    matches = list(
+        db.execute(
+            select(CandidateStartupMatch)
+            .where(
+                CandidateStartupMatch.user_id == user.id,
+                CandidateStartupMatch.score >= threshold,
+                CandidateStartupMatch.status == "new",
+            )
+            .order_by(CandidateStartupMatch.score.desc())
+            .limit(20)
+        ).scalars()
+    )
+
+    created = 0
+    for match in matches:
+        if created >= budget:
+            break
+        company = db.get(StartupCompany, match.startup_id)
+        if company is None:
+            continue
+        for founder_id, email in contactable_recipients(company):
+            if created >= budget:
+                break
+            duplicate = db.execute(
+                select(EmailDraft.id).where(
+                    EmailDraft.user_id == user.id,
+                    EmailDraft.startup_id == company.id,
+                    EmailDraft.founder_id == founder_id,
+                    EmailDraft.status.in_(("pending_approval", "approved", "sent")),
+                )
+            ).first()
+            if duplicate:
+                continue
+            try:
+                draft = generate_email(
+                    db,
+                    user,
+                    company.id,
+                    founder_id=founder_id,
+                    mode="founder_outreach",
+                    use_company_email=founder_id is None,
+                )
+            except ValueError:
+                continue
+            except Exception:
+                logger.exception("auto draft failed for %s at %s", user.email, company.name)
+                db.rollback()
+                break
+            if (draft.recipient_email or "").strip().lower() != email:
+                # A different mailbox was chosen (e.g. a founder address); do not
+                # send the same letter twice to this company.
+                if draft.status != "sent":
+                    db.delete(draft)
+                    db.flush()
+                continue
+            created += 1
+            stats["drafts"] = stats.get("drafts", 0) + 1
+            push_notifications(
+                db,
+                user,
+                [
+                    {
+                        "type": "email_ready",
+                        "title": f"Draft ready for {draft.company_name}",
+                        "body": draft.subject,
+                        "link": f"/email-studio/{draft.id}",
+                        "meta": {"draft_id": draft.id, "recipient": draft.recipient_email},
+                    }
+                ],
+            )
+            _maybe_auto_send(db, user, draft, prefs, daily_cap, stats)
+    return created
+
+
 def match_and_draft_for_users(db: Session, run: DiscoveryRun) -> dict[str, Any]:
     users = list(db.execute(select(User).where(User.is_active.is_(True))).scalars())
-    stats = {"users": 0, "startup_matches": 0, "job_matches": 0, "drafts": 0, "notified": 0}
+    stats = {
+        "users": 0,
+        "startup_matches": 0,
+        "job_matches": 0,
+        "drafts": 0,
+        "auto_sent": 0,
+        "notified": 0,
+    }
     for user in users:
         if user.profile is None or not user.profile.skills:
             continue
@@ -401,51 +536,10 @@ def match_and_draft_for_users(db: Session, run: DiscoveryRun) -> dict[str, Any]:
         prefs = user.settings
         if prefs and prefs.auto_generate_emails:
             try:
-                from app.models import CandidateStartupMatch, EmailDraft
-
-                threshold = prefs.auto_generate_min_score or 70
-                rows = list(
-                    db.execute(
-                        select(CandidateStartupMatch)
-                        .where(
-                            CandidateStartupMatch.user_id == user.id,
-                            CandidateStartupMatch.score >= threshold,
-                            CandidateStartupMatch.status == "new",
-                        )
-                        .order_by(CandidateStartupMatch.score.desc())
-                        .limit(MAX_AUTO_EMAILS_PER_USER)
-                    ).scalars()
-                )
-                for match in rows:
-                    already = db.execute(
-                        select(EmailDraft.id).where(
-                            EmailDraft.user_id == user.id,
-                            EmailDraft.startup_id == match.startup_id,
-                            EmailDraft.status.in_(("pending_approval", "approved", "sent")),
-                        )
-                    ).first()
-                    if already:
-                        continue
-                    try:
-                        draft = generate_email(db, user, match.startup_id)
-                        stats["drafts"] += 1
-                        push_notifications(
-                            db,
-                            user,
-                            [
-                                {
-                                    "type": "email_ready",
-                                    "title": f"Draft ready for {draft.company_name}",
-                                    "body": draft.subject,
-                                    "link": f"/email-studio/{draft.id}",
-                                    "meta": {"draft_id": draft.id},
-                                }
-                            ],
-                        )
-                    except ValueError:
-                        continue
+                _auto_draft_for_user(db, user, prefs, stats)
             except Exception:
                 logger.exception("auto draft failed for user %s", user.id)
+                db.rollback()
         db.commit()
     return stats
 

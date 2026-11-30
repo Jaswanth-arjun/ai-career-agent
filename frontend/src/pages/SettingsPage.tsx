@@ -68,6 +68,7 @@ export default function SettingsPage() {
         notify_replies: Boolean(form.notify_replies),
         notify_email_channel: Boolean(form.notify_email_channel),
         auto_generate_emails: Boolean(form.auto_generate_emails),
+        auto_send_outreach: Boolean(form.auto_send_outreach),
         auto_generate_min_score: Number(form.auto_generate_min_score),
         email_signature: form.email_signature || "",
         timezone: form.timezone,
@@ -232,7 +233,13 @@ export default function SettingsPage() {
                   checked={Boolean(form.auto_generate_emails)}
                   onChange={(v) => set("auto_generate_emails", v)}
                   label="Auto-generate drafts after discovery"
-                  description="Drafts are still never sent without your approval."
+                  description="One draft per published address: founders, co-founders and the company mailbox."
+                />
+                <Toggle
+                  checked={Boolean(form.auto_send_outreach)}
+                  onChange={(v) => set("auto_send_outreach", v)}
+                  label="Auto-send the drafts the daily run creates"
+                  description="Off by default. When on, drafts to published addresses are approved and sent by the daily run, capped by your daily email limit. Manual drafts keep the approval step."
                 />
                 <Field label="Auto-generate above score">
                   <input

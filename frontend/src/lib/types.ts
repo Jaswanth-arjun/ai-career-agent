@@ -102,6 +102,7 @@ export interface Settings {
   notify_replies: boolean;
   notify_email_channel: boolean;
   auto_generate_emails: boolean;
+  auto_send_outreach: boolean;
   auto_generate_min_score: number;
   email_signature: string;
   timezone: string;
@@ -111,6 +112,8 @@ export interface Settings {
 }
 
 export interface Startup {
+  public_email?: string;
+  email_source?: string;
   id: string;
   name: string;
   slug: string;

@@ -21,6 +21,15 @@ class StartupCompany(Base, UUIDMixin, TimestampMixin):
     website: Mapped[str] = mapped_column(String(600), default="", nullable=False)
     domain: Mapped[str] = mapped_column(String(240), default="", nullable=False, index=True)
     logo_url: Mapped[str] = mapped_column(String(800), default="", nullable=False)
+    # The company's own published address (contact/imprint page). Stored
+    # separately from Founder.public_email so a shared mailbox can never be
+    # presented as a named person's address.
+    public_email: Mapped[str] = mapped_column(
+        String(320), default="", server_default=text("''"), nullable=False
+    )
+    email_source: Mapped[str] = mapped_column(
+        String(300), default="", server_default=text("''"), nullable=False
+    )
     industry: Mapped[str] = mapped_column(String(160), default="", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     product: Mapped[str] = mapped_column(Text, default="", nullable=False)

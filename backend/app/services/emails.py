@@ -65,13 +65,28 @@ def _verified_email(founder: Founder | None) -> str:
     return ""
 
 
+def _company_email(company: StartupCompany | None) -> str:
+    """The company's own published address, if discovery recorded one."""
+    if company is None:
+        return ""
+    email = (company.public_email or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return ""
+    return email
+
+
 def _delivery_channel(
     recipient_email: str,
     contact_form: str,
     contact_page: str,
     professional_profile: str,
+    founder_email: str = "",
+    company_email: str = "",
 ) -> str:
     if recipient_email:
+        if not founder_email and company_email:
+            # Reachable, but it is the company's mailbox, not the founder's.
+            return "company_email"
         return "email"
     if contact_form:
         return "contact_form"
@@ -387,10 +402,17 @@ def validate_email(subject: str, body: str, company: StartupCompany, job: Job | 
     return subject, body, issues
 
 
-def _enforce_greeting(body: str, founder: Founder | None) -> str:
-    """Force the salutation to match a verified founder, never an invented name."""
-    first = _first_name(founder.name) if founder else ""
-    expected = f"Hi {first}," if first else "Hi,"
+def _enforce_greeting(body: str, founder: Founder | None, company_name: str = "") -> str:
+    """Force the salutation to match a verified founder, never an invented name.
+
+    When the draft goes to the company's published mailbox, the greeting names
+    the company team instead of a founder who may not read it.
+    """
+    if company_name:
+        expected = f"Hi {company_name} team,"
+    else:
+        first = _first_name(founder.name) if founder else ""
+        expected = f"Hi {first}," if first else "Hi,"
     return re.sub(r"^\s*hi\b[^,\n]*,", expected, body, count=1, flags=re.IGNORECASE)
 
 
@@ -431,6 +453,7 @@ def generate_email(
     job_id: str | None = None,
     mode: str | None = None,
     regenerate: bool = False,
+    use_company_email: bool = False,
 ) -> EmailDraft:
     company = db.get(StartupCompany, startup_id)
     if company is None:
@@ -439,7 +462,7 @@ def generate_email(
     job = db.get(Job, job_id) if job_id else None
     if job is None:
         job = _pick_job(company)
-    founder = db.get(Founder, founder_id) if founder_id else _pick_founder(db, company, job)
+    founder = None if use_company_email else (db.get(Founder, founder_id) if founder_id else _pick_founder(db, company, job))
     if founder and founder.startup_id != company.id:
         raise ValueError("Founder does not belong to this company")
 
@@ -461,7 +484,17 @@ def generate_email(
         ).scalar_one_or_none()
 
     projects = _top_projects(job_match or match, 2)
-    recipient_email = _verified_email(founder)
+    # ``use_company_email`` asks for a draft to the company's own mailbox even
+    # when a founder's personal address exists (used by the daily run, which
+    # writes to every published address once).
+    founder_email = "" if use_company_email else _verified_email(founder)
+    company_email = _company_email(company)
+    # A founder's own verified address wins; otherwise the company's published
+    # contact address is used and labelled as such, never as a personal email.
+    recipient_email = founder_email or company_email
+    using_company_email = bool(recipient_email) and not founder_email
+    recipient_name = (company.name or "") if using_company_email else (founder.name if founder else "")
+    recipient_designation = "Company contact" if using_company_email else (founder.designation if founder else "")
     contact_page = (founder.contact_page_url if founder else "") or ""
     contact_form = (founder.contact_form_url if founder else "") or ""
     professional_profile = (founder.public_profile_url if founder else "") or ""
@@ -485,9 +518,12 @@ def generate_email(
         raise ValueError("An email has already been sent to this contact for this opportunity")
     if existing and not regenerate:
         existing.recipient_email = recipient_email or existing.recipient_email
-        existing.recipient_name = founder.name if founder else existing.recipient_name
-        existing.recipient_designation = founder.designation if founder else existing.recipient_designation
-        existing.delivery_channel = _delivery_channel(recipient_email, contact_form, contact_page, professional_profile)
+        if recipient_email:
+            existing.recipient_name = recipient_name
+            existing.recipient_designation = recipient_designation
+        existing.delivery_channel = _delivery_channel(
+            recipient_email, contact_form, contact_page, professional_profile, founder_email, company_email
+        )
         existing.contact_status = founder.contact_status if founder else "CONTACT_NOT_FOUND"
         existing.contact_page_url = contact_page
         existing.contact_form_url = contact_form
@@ -528,16 +564,18 @@ def generate_email(
     draft.mode = resolved_mode
     draft.dedupe_key = key
     draft.recipient_email = recipient_email
-    draft.recipient_name = founder.name if founder else ""
-    draft.recipient_designation = founder.designation if founder else ""
-    draft.delivery_channel = _delivery_channel(recipient_email, contact_form, contact_page, professional_profile)
+    draft.recipient_name = recipient_name
+    draft.recipient_designation = recipient_designation
+    draft.delivery_channel = _delivery_channel(
+        recipient_email, contact_form, contact_page, professional_profile, founder_email, company_email
+    )
     draft.contact_status = founder.contact_status if founder else "CONTACT_NOT_FOUND"
     draft.contact_page_url = contact_page
     draft.contact_form_url = contact_form
     draft.professional_profile_url = professional_profile
     draft.company_name = company.name
     draft.job_title = job.job_title if job else ""
-    body = _enforce_greeting(body, founder)
+    body = _enforce_greeting(body, founder, company.name if using_company_email else "")
     full_name = ((user.profile.full_name if user.profile else "") or user.full_name or "").strip()
     if full_name and full_name.lower() not in body[-300:].lower():
         # Model-written drafts often stop at the ask; a letter must be signed.

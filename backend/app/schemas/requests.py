@@ -135,6 +135,7 @@ class SettingsUpdate(BaseModel):
     notify_replies: bool | None = None
     notify_email_channel: bool | None = None
     auto_generate_emails: bool | None = None
+    auto_send_outreach: bool | None = None
     auto_generate_min_score: int | None = Field(default=None, ge=0, le=100)
     email_signature: str | None = Field(default=None, max_length=1000)
     timezone: str | None = Field(default=None, max_length=64)
