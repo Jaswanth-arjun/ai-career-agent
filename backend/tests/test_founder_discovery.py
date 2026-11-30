@@ -750,3 +750,29 @@ def test_directors_listed_on_one_imprint_line_are_all_extracted(db, monkeypatch)
     names = {f.name for f in db.query(Founder).filter(Founder.startup_id == company.id).all()}
     assert names == {"Jakob Bodenmüller", "Yukio Iwamoto", "Bastian Pieper"}
     assert company.public_email == f"help@{company.domain}"
+
+
+def test_company_email_is_read_from_json_ld_structured_data(db):
+    """Some sites publish their only address inside a schema.org JSON-LD block."""
+    html = (
+        "<html><body><h1>Acme</h1><p>Acme builds developer tools for data teams.</p>"
+        '<script type="application/ld+json">{"@type":"Organization","name":"Acme",'
+        '"email":"support@acme.test"}</script></body></html>'
+    )
+    assert "support@acme.test" in founders_mod._emails_from_html(html)
+
+
+def test_general_mailbox_must_belong_to_the_company_domain(db, monkeypatch):
+    """A hello@ address for a different brand must not win over the company's own."""
+    company = _company(db)
+    homepage = HOME_HTML.replace(
+        "</body>",
+        "<p>hello@some-other-brand.test</p>"
+        f"<p>support@{company.domain}</p></body>",
+    )
+    _mock_http(monkeypatch, {company.website: homepage})
+
+    founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    assert company.public_email == f"support@{company.domain}"

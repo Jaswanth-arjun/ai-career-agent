@@ -154,6 +154,29 @@ def _is_usable_contact_email(email: str) -> bool:
     return True
 
 
+def _matches_company_mail_domain(email: str, company: StartupCompany) -> bool:
+    """True when a published address belongs to this company's brand.
+
+    Sites sometimes carry addresses for other domains (vendors, typos).
+    Sending there would reach the wrong company, so the general mailbox must
+    sit on the site's own domain or name the company in its domain.
+    """
+    mail_domain = (email or "").rsplit("@", 1)[-1].lower()
+    if not mail_domain:
+        return False
+    site_domain = (company.domain or domain_from_url(company.website or "")).lower()
+    if site_domain and (
+        mail_domain == site_domain or mail_domain.endswith("." + site_domain)
+    ):
+        return True
+    flat = re.sub(r"[^a-z0-9]", "", mail_domain)
+    tokens = [
+        t for t in re.split(r"[^a-z0-9]+", (company.name or "").lower())
+        if len(t) >= 4 and t not in GENERIC_COMPANY_TOKENS
+    ]
+    return any(t in flat for t in tokens)
+
+
 def _general_email_rank(email: str) -> int:
     local = (email or "").split("@")[0].lower()
     try:
@@ -467,9 +490,15 @@ def _discover_team_links(base_url: str, raw_html: str) -> list[str]:
     return found
 
 
+JSONLD_BLOCK_RE = re.compile(
+    r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>", re.I | re.S
+)
+
+
 def _emails_from_html(raw_html: str) -> list[str]:
     if not raw_html:
         return []
+    raw_html = html_lib.unescape(raw_html)
     mailto = re.findall(r"mailto:([^\"'?>\s]+)", raw_html, re.I)
     decoded = []
     for value in mailto:
@@ -477,6 +506,14 @@ def _emails_from_html(raw_html: str) -> list[str]:
         if EMAIL_RE.fullmatch(cleaned):
             decoded.append(cleaned)
     decoded.extend(extract_emails(strip_html(raw_html)))
+    # schema.org Organization/Person blocks publish the only address some sites
+    # show (Lemon.io keeps support@lemon.io only in its JSON-LD), and <script>
+    # content is removed by strip_html.
+    for block in JSONLD_BLOCK_RE.findall(raw_html):
+        decoded.extend(extract_emails(block))
+    # Meta descriptions, data attributes and inline JSON carry addresses that
+    # strip_html drops ("email us at info@..." in og:description, for example).
+    decoded.extend(extract_emails(raw_html))
     return list(dict.fromkeys(decoded))
 
 
@@ -1219,6 +1256,21 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 site = candidate.rstrip("/")
                 break
 
+    # Companies discovered on job boards often have no website stored yet, and
+    # their listing page links to the real site. Resolve it so founder/contact
+    # discovery has a company site to read instead of giving up.
+    if not site:
+        try:
+            from app.services.research import resolve_company_website
+
+            resolved = resolve_company_website(company)
+        except Exception:  # noqa: BLE001 - website resolution must not block discovery
+            logger.warning("website resolution failed for %s", company.name, exc_info=True)
+            resolved = ""
+        resolved_domain = domain_from_url(resolved)
+        if resolved and not _is_listing_domain(resolved_domain) and resolved_domain not in {"", "localhost"}:
+            site = resolved.rstrip("/")
+
     pages: list[dict] = []
     seen: set[str] = set()
     fetch_log: list[dict] = []
@@ -1237,7 +1289,8 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 "url": final_url,
                 "kind": _page_kind(final_url),
                 "text": text[:20000],
-                "html": raw_html[:300000],
+                # Large pages (800KB+) keep their footer address past 300KB.
+                "html": raw_html[:1000000],
                 "domain": domain_from_url(final_url),
                 "is_company": not _is_listing_domain(domain_from_url(final_url)),
             }
@@ -1446,6 +1499,8 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 continue
             if is_likely_personal_email(candidate):
                 continue
+            if not _matches_company_mail_domain(candidate, company):
+                continue
             seen_general.add(candidate)
             general_pairs.append((candidate, page["url"]))
     general_email, general_email_source = "", ""
@@ -1453,7 +1508,13 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         general_email, general_email_source = min(
             general_pairs, key=lambda pair: (_general_email_rank(pair[0]), len(pair[0]))
         )
-        if not company.public_email:
+        if general_email and (
+            not company.public_email
+            or (
+                not _matches_company_mail_domain(company.public_email, company)
+                and _matches_company_mail_domain(general_email, company)
+            )
+        ):
             company.public_email = general_email[:320]
             company.email_source = general_email_source[:300]
 

@@ -266,11 +266,25 @@ def _guess_company_website(company: StartupCompany) -> str:
     token = (company.ats_token or "").strip().lower()
     if not token:
         token = re.sub(r"[^a-z0-9]+", "", (company.name or "").lower())[:40]
-    if not token or len(token) < 3:
+    name = (company.name or "").strip().lower()
+    candidates: list[str] = []
+    # Some companies are named after their domain ("Lemon.io", "Raycast.com").
+    dotted = re.sub(r"[^a-z0-9.-]+", "", name)
+    if re.fullmatch(r"[a-z0-9-]+(\.[a-z]{2,10}){1,2}", dotted or ""):
+        candidates.append(f"https://{dotted}")
+    if token and len(token) >= 3:
+        for tld in (".com", ".io", ".ai", ".co", ".dev", ".app", ".tech"):
+            candidate = f"https://{token}{tld}"
+            if candidate not in candidates:
+                candidates.append(candidate)
+    if not candidates:
         return ""
-    tokens = _company_name_tokens(company.name)
-    for tld in (".com", ".ai", ".io"):
-        candidate = f"https://{token}{tld}"
+    # Short names like "25H" match almost any page, so a guess needs a token
+    # distinctive enough to prove the site is really this company.
+    tokens = [t for t in _company_name_tokens(company.name) if len(t) >= 4]
+    if not tokens:
+        return ""
+    for candidate in candidates[:5]:
         page = research_website(candidate)
         if not page.get("ok"):
             continue
@@ -283,6 +297,79 @@ def _guess_company_website(company: StartupCompany) -> str:
     return ""
 
 
+def _listing_page_website(company: StartupCompany) -> str:
+    """Follow the outbound company link on the job board that listed the company."""
+    for candidate in (company.source_urls or [])[:3]:
+        domain = domain_from_url(candidate)
+        if not candidate or not _is_listing_domain(domain):
+            continue
+        page = research_website(candidate)
+        if not page.get("ok"):
+            continue
+        inferred = _company_website_from_links(page.get("links", []), domain, company)
+        if inferred:
+            company.verification_notes = (
+                f"Website resolved from the {domain} listing page {candidate}."
+            )[:2000]
+            return inferred
+    return ""
+
+
+def resolve_company_website(company: StartupCompany) -> str:
+    """Return the company's own site, resolving it when discovery only has a listing URL.
+
+    Sets ``company.website``/``company.domain`` when a real site is found. Never
+    invents a domain: a guess must be confirmed by the page naming the company.
+    """
+    url = (company.website or "").strip()
+    current_domain = domain_from_url(url)
+    if (
+        url
+        and not _is_ats_domain(current_domain)
+        and not _is_listing_domain(current_domain)
+        and not _is_asset_domain(current_domain)
+    ):
+        return url
+
+    def _adopt(found: str) -> str:
+        company.website = found[:600]
+        company.domain = domain_from_url(found)[:240]
+        return found
+
+    board_url = _ats_board_url(company)
+    if board_url:
+        board_page = research_website(board_url)
+        if board_page.get("ok"):
+            inferred = _company_website_from_links(
+                board_page.get("links", []), domain_from_url(board_url), company
+            )
+            if inferred:
+                return _adopt(inferred)
+            if not url:
+                url = board_url
+
+    if not url or _is_listing_domain(current_domain):
+        inferred = _listing_page_website(company)
+        if inferred:
+            return _adopt(inferred)
+
+    if not url:
+        for candidate in company.source_urls or []:
+            if candidate and not _is_listing_domain(domain_from_url(candidate)):
+                url = candidate
+                break
+
+    if (
+        not url
+        or _is_ats_domain(domain_from_url(url))
+        or _is_listing_domain(domain_from_url(url))
+    ):
+        guessed = _guess_company_website(company)
+        if guessed:
+            return _adopt(guessed)
+    return url
+
+
 def research_startup(db: Session, company: StartupCompany, force: bool = False) -> dict:
     """Enrich a company from its own public website. Cached by content hash."""
     now = datetime.now(timezone.utc)
@@ -291,38 +378,9 @@ def research_startup(db: Session, company: StartupCompany, force: bool = False) 
         if age < timedelta(hours=settings.startup_cache_hours) and company.verification_status != "unverified":
             return {"cached": True, "company_id": company.id, "age_hours": round(age.total_seconds() / 3600, 1)}
 
-    url = company.website
-    # ATS board URLs are not company websites. Resolve the actual company site
-    # from the board page's outbound links before researching it.
-    if not url or _is_ats_domain(domain_from_url(url)):
-        board_url = _ats_board_url(company)
-        if board_url:
-            board_page = research_website(board_url)
-            if board_page.get("ok"):
-                inferred = _company_website_from_links(
-                    board_page.get("links", []), domain_from_url(board_url), company
-                )
-                if inferred:
-                    url = inferred
-                    company.website = inferred
-                    company.domain = domain_from_url(inferred)
-                elif not url:
-                    url = board_url
-    if not url and company.source_urls:
-        for candidate in company.source_urls:
-            if candidate and not _is_listing_domain(domain_from_url(candidate)):
-                url = candidate
-                break
-    if (
-        not url
-        or _is_ats_domain(domain_from_url(url))
-        or _is_listing_domain(domain_from_url(url))
-    ):
-        guessed = _guess_company_website(company)
-        if guessed:
-            url = guessed
-            company.website = guessed
-            company.domain = domain_from_url(guessed)
+    # ATS board and job-board listing URLs are not company websites; resolve the
+    # real site from their outbound links (or a content-confirmed guess) first.
+    url = resolve_company_website(company)
     if not url:
         company.last_researched_at = now
         company.verification_notes = "No company website available; research limited to discovery metadata."
