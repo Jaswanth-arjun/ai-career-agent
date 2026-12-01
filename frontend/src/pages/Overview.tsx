@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Briefcase,
@@ -37,8 +37,27 @@ import {
 
 export default function OverviewPage() {
   const toast = useToast();
+  const navigate = useNavigate();
   const { data, loading, error, reload } = useApi<Overview>(() => get("/dashboard/overview"), []);
   const [busy, setBusy] = useState<string>("");
+  const [drafting, setDrafting] = useState<string>("");
+
+  const draftToFounder = async (startupId: string, founderId?: string) => {
+    setDrafting(founderId || startupId);
+    try {
+      const res = await post<{ draft?: { id: string } }>("/emails/generate", {
+        startup_id: startupId,
+        founder_id: founderId,
+        mode: "founder_outreach",
+      });
+      if (res.draft) navigate(`/email-studio/${res.draft.id}`);
+      else navigate("/email-studio");
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setDrafting("");
+    }
+  };
 
   const runDiscovery = async () => {
     setBusy("discover");
@@ -199,6 +218,57 @@ export default function OverviewPage() {
           )}
         </Card>
       </div>
+
+      {!!data.contactable_startups?.length && (
+        <Card>
+          <CardTitle
+            action={
+              <Link to="/founders" className="text-xs font-medium text-brand-300 hover:text-brand-200">
+                All founders
+              </Link>
+            }
+          >
+            Founders you can email
+          </CardTitle>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {data.contactable_startups.map((match) => {
+              const founder =
+                match.contacts?.founders?.find((f) => f.email_available) || match.contacts?.founders?.[0];
+              const email = founder?.email || match.contacts?.company_email || "";
+              return (
+                <div
+                  key={match.id}
+                  className="flex items-center gap-3 rounded-xl border border-ink-700/60 bg-ink-850/50 px-3 py-2.5"
+                >
+                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-300">
+                    <Users className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      to={`/startups/${match.startup_id}`}
+                      className="truncate text-sm font-semibold text-slate-100 hover:text-brand-300"
+                    >
+                      {match.startup?.name}
+                    </Link>
+                    <p className="truncate text-xs text-emerald-300">
+                      {founder ? `${founder.name}${founder.designation ? ` · ${founder.designation}` : ""}` : "Company contact"}
+                    </p>
+                    <p className="truncate text-[11px] text-slate-400">{email || "No published email"}</p>
+                  </div>
+                  <Button
+                    size="sm"
+                    icon={Mail}
+                    onClick={() => draftToFounder(match.startup_id, founder?.email_available ? founder.id : undefined)}
+                    loading={drafting === (founder?.email_available ? founder.id : match.startup_id)}
+                  >
+                    Draft
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

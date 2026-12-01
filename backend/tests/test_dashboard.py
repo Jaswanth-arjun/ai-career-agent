@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from tests import factories
 
+from app.models import CandidateStartupMatch
+
 
 def test_overview_shape_and_zero_saved(client, auth):
     resp = client.get("/api/dashboard/overview", headers=auth)
@@ -88,6 +90,32 @@ def test_overview_reflects_matches(client, auth, db, user_session):
     assert isinstance(daily["items"], list)
     assert daily["min_score"] == 0
     assert all(item["score"] >= 0 for item in daily["items"])
+
+
+def test_overview_surfaces_matched_founders_with_email(client, auth, db, user_session):
+    user = factories.get_user(db, user_session["email"])
+    company = factories.make_company(
+        db, "Contactable Dashboard Co", technologies=["Python"], website="https://contactable-dash.test"
+    )
+    founder = factories.make_founder(
+        db, company, name="Meera Nair", email="meera@contactable-dash.test", rank=1
+    )
+    db.add(
+        CandidateStartupMatch(
+            user_id=user.id,
+            startup_id=company.id,
+            score=31.0,
+            status="new",
+        )
+    )
+    db.commit()
+
+    body = client.get("/api/dashboard/overview", headers=auth).json()
+    contactable = {item["startup_id"]: item for item in body["contactable_startups"]}
+    assert company.id in contactable
+    item = contactable[company.id]
+    assert item["contacts"]["verified_emails"] == ["meera@contactable-dash.test"]
+    assert any(f["id"] == founder.id and f["email"] for f in item["contacts"]["founders"])
 
 
 def test_notifications_and_activity(client, auth):

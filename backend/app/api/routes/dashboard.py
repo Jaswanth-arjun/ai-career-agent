@@ -120,6 +120,26 @@ def overview(user: User = Depends(get_current_user), db: Session = Depends(get_d
             .limit(5)
         ).scalars()
     )
+    # Matched startups whose founders publish a personal address. These are
+    # surfaced regardless of score so the daily dashboard always answers
+    # "who can I email?" instead of only ranking fit.
+    verified_founder_startups = select(Founder.startup_id).where(
+        Founder.public_email != "",
+        Founder.email_verification_status.in_(("public_listed", "user_verified")),
+    )
+    contactable_matches = list(
+        db.execute(
+            select(CandidateStartupMatch)
+            .where(
+                CandidateStartupMatch.user_id == user.id,
+                CandidateStartupMatch.status != "dismissed",
+                CandidateStartupMatch.startup_id.in_(verified_founder_startups),
+            )
+            .order_by(CandidateStartupMatch.score.desc())
+            .limit(4)
+        ).scalars()
+    )
+
     top_jobs = list(
         db.execute(
             select(CandidateJobMatch)
@@ -187,6 +207,7 @@ def overview(user: User = Depends(get_current_user), db: Session = Depends(get_d
             ),
         },
         "top_startup_matches": [startup_match_out(m) for m in top_matches],
+        "contactable_startups": [startup_match_out(m) for m in contactable_matches],
         "top_job_matches": [job_match_out(m) for m in top_jobs],
         "recent_emails": [email_out(e, include_bodies=False) for e in recent_emails],
         "scheduler": {

@@ -403,6 +403,7 @@ export interface Overview {
   }>;
   ai: { mode: string; model: string; embeddings: string; note: string };
   top_startup_matches: StartupMatch[];
+  contactable_startups?: StartupMatch[];
   top_job_matches: JobMatch[];
   recent_emails: EmailDraft[];
   scheduler: { timezone: string; hour: number; celery_enabled: boolean };
