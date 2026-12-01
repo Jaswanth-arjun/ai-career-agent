@@ -172,22 +172,29 @@ export default function OverviewPage() {
             />
           ) : (
             <div className="space-y-2">
-              {data.top_startup_matches.map((match) => (
-                <Link
-                  key={match.id}
-                  to={`/startups/${match.startup_id}`}
-                  className="flex items-center gap-3 rounded-xl border border-ink-700/60 bg-ink-850/50 px-3 py-2.5 transition hover:border-brand-500/40 hover:bg-ink-800/60"
-                >
-                  <ScoreRing score={match.score} size={48} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-slate-100">{match.startup?.name}</p>
-                    <p className="truncate text-xs text-slate-500">
-                      {match.potential_role || "Potential fit"} · {match.has_active_job ? `${match.active_job_count} verified opening(s)` : "No published vacancy"}
-                    </p>
-                  </div>
-                  <span className={cn("text-sm font-bold", scoreTone(match.score).text)}>{Math.round(match.score)}%</span>
-                </Link>
-              ))}
+              {data.top_startup_matches.map((match) => {
+                const founderEmail = match.contacts?.verified_emails?.[0] || "";
+                const companyEmail = match.contacts?.company_email || "";
+                return (
+                  <Link
+                    key={match.id}
+                    to={`/startups/${match.startup_id}`}
+                    className="flex items-center gap-3 rounded-xl border border-ink-700/60 bg-ink-850/50 px-3 py-2.5 transition hover:border-brand-500/40 hover:bg-ink-800/60"
+                  >
+                    <ScoreRing score={match.score} size={48} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-slate-100">{match.startup?.name}</p>
+                      <p className="truncate text-xs text-slate-500">
+                        {match.potential_role || "Potential fit"} · {match.has_active_job ? `${match.active_job_count} verified opening(s)` : "No published vacancy"}
+                      </p>
+                      <p className={cn("truncate text-[11px]", founderEmail || companyEmail ? "text-emerald-300" : "text-slate-500")}>
+                        {founderEmail || (companyEmail ? `Company: ${companyEmail}` : "No published email yet")}
+                      </p>
+                    </div>
+                    <span className={cn("text-sm font-bold", scoreTone(match.score).text)}>{Math.round(match.score)}%</span>
+                  </Link>
+                );
+              })}
             </div>
           )}
         </Card>

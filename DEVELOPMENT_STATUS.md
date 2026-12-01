@@ -143,9 +143,12 @@ verified with the filesystem broker; production Redis remains blocked.
 
 ## Known issues / follow-ups
 
-1. **No founder email addresses (0 of 80).** Team pages do not publish personal
-   addresses. Nothing is guessed, so those drafts cannot be approved or sent.
-   The Founder Contacts screen accepts a personally verified address.
+1. **Founder emails depend on what each startup publishes.** The daily pipeline
+   now re-checks matched startups and reads personal addresses published on the
+   company site or a registry page (YC company descriptions often carry one).
+   Startups that publish only a role mailbox or contact form still have no
+   personal address; nothing is guessed. The Founder Contacts screen accepts a
+   personally verified address.
 2. **Brave Search is not configured.** Set `BRAVE_SEARCH_API_KEY` to enable it;
    until then the source reports `skipped`.
 3. **YC directory is disabled by default.** Its public Algolia key rotates;

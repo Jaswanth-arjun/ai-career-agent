@@ -129,6 +129,14 @@ def test_founder_refresh_rechecks_matched_companies_without_email(db, monkeypatc
             CandidateStartupMatch(user_id=user.id, startup_id=fresh.id, score=97.0, status="new"),
         ]
     )
+    # Other tests share this database; keep unrelated companies out of the
+    # research queue so the assertions below describe only this fixture.
+    db.query(pipeline.StartupCompany).filter(
+        pipeline.StartupCompany.id.notin_([low.id, high.id, covered.id, fresh.id])
+    ).update(
+        {pipeline.StartupCompany.last_researched_at: now},
+        synchronize_session=False,
+    )
     db.commit()
 
     calls: list[tuple[str, bool]] = []
@@ -142,7 +150,27 @@ def test_founder_refresh_rechecks_matched_companies_without_email(db, monkeypatc
     monkeypatch.setattr(pipeline, "research_startup", lambda db_, company: {"ok": True})
     monkeypatch.setattr(pipeline, "fetch_company_jobs", lambda db_, company: {"created": 0})
 
-    stats = pipeline.research_pending_companies(db, None)
+    # Refresh priority is global (best score across active users), so pause the
+    # other users' matches for the duration of this test.
+    other_users = [
+        row.id
+        for row in db.query(pipeline.User)
+        .filter(pipeline.User.id != user.id, pipeline.User.is_active.is_(True))
+        .all()
+    ]
+    if other_users:
+        db.query(pipeline.User).filter(pipeline.User.id.in_(other_users)).update(
+            {pipeline.User.is_active: False}, synchronize_session=False
+        )
+        db.commit()
+    try:
+        stats = pipeline.research_pending_companies(db, None)
+    finally:
+        if other_users:
+            db.query(pipeline.User).filter(pipeline.User.id.in_(other_users)).update(
+                {pipeline.User.is_active: True}, synchronize_session=False
+            )
+            db.commit()
     db.commit()
 
     names = [name for name, _ in calls]
@@ -261,7 +289,7 @@ def test_enrich_top_matches_for_user_researches_unresearched_match(db, monkeypat
 
     monkeypatch.setattr(pipeline, "research_startup", lambda db_, comp: None)
 
-    def _fake_discover(db_, comp):
+    def _fake_discover(db_, comp, force=False):
         factories.make_founder(db_, comp, name="Founder One", email="founder@needsresearch.test", rank=1)
         return []
 
@@ -281,8 +309,8 @@ def test_founders_matched_only_filter(client, db):
     db.flush()
     matched_co = factories.make_company(db, "Matched Filter Co", technologies=["Python"])
     unmatched_co = factories.make_company(db, "Unmatched Filter Co", technologies=["Python"])
-    matched_founder = factories.make_founder(db, matched_co, name="Matched Founder", email="m@matched.test", rank=1)
-    unmatched_founder = factories.make_founder(db, unmatched_co, name="Unmatched Founder", email="u@unmatched.test", rank=1)
+    matched_founder = factories.make_founder(db, matched_co, name="Matched Filter Founder", email="m@matched.test", rank=1)
+    unmatched_founder = factories.make_founder(db, unmatched_co, name="Unmatched Filter Founder", email="u@unmatched.test", rank=1)
     db.add(
         CandidateStartupMatch(
             user_id=user.id,
@@ -295,13 +323,13 @@ def test_founders_matched_only_filter(client, db):
     db.commit()
 
     headers = {"Authorization": f"Bearer {create_access_token(user.id)}"}
-    res_all = client.get("/api/founders", headers=headers)
+    res_all = client.get("/api/founders?q=Filter", headers=headers)
     assert res_all.status_code == 200
     all_ids = {item["id"] for item in res_all.json()["items"]}
     assert matched_founder.id in all_ids
     assert unmatched_founder.id in all_ids
 
-    res_matched = client.get("/api/founders?matched_only=true", headers=headers)
+    res_matched = client.get("/api/founders?q=Filter&matched_only=true", headers=headers)
     assert res_matched.status_code == 200
     matched_ids = {item["id"] for item in res_matched.json()["items"]}
     assert matched_ids == {matched_founder.id}

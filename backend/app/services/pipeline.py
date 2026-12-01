@@ -645,7 +645,9 @@ def enrich_top_matches_for_user(db: Session, user: User, limit: int = 8) -> int:
         try:
             if not company.website or not company.last_researched_at:
                 research_startup(db, company)
-            discover_founders(db, company)
+            # Outside the re-check window, so fetch the pages again instead of
+            # returning the 24h discovery cache (which can be a few hours stale).
+            discover_founders(db, company, force=True)
             db.commit()
             enriched += 1
         except Exception:
