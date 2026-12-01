@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -334,6 +335,46 @@ def include_repository(
     return _set_repository_excluded(db, user, repository_id, False)
 
 
+class RepositorySelection(BaseModel):
+    repository_ids: list[str]
+    excluded: bool = True
+
+
+@router.post("/repositories/bulk-exclude")
+def bulk_exclude_repositories(
+    payload: RepositorySelection,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove or restore several repositories at once from one selection."""
+    account = user.github_account
+    if account is None:
+        raise HTTPException(status_code=400, detail="GitHub is not connected")
+    if not payload.repository_ids:
+        raise HTTPException(status_code=400, detail="Select at least one repository")
+    repos = list(
+        db.execute(
+            select(Repository).where(
+                Repository.github_account_id == account.id,
+                Repository.id.in_(payload.repository_ids),
+            )
+        ).scalars()
+    )
+    if not repos:
+        raise HTTPException(status_code=404, detail="No matching repositories found")
+    changed = _apply_exclusion(db, user, repos, payload.excluded)
+    noun = "repository" if changed == 1 else "repositories"
+    return {
+        "changed": changed,
+        "summary": _repo_summary(account),
+        "message": (
+            f"{changed} {noun} removed from your portfolio evidence"
+            if payload.excluded
+            else f"{changed} {noun} restored to your portfolio evidence"
+        ),
+    }
+
+
 def _repo_summary(account: GitHubAccount) -> dict[str, int]:
     repos = list(account.repositories)
     return {
@@ -358,7 +399,28 @@ def _set_repository_excluded(
     ).scalar_one_or_none()
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
-    if repo.is_excluded != excluded:
+    _apply_exclusion(db, user, [repo], excluded)
+    return {
+        "repository": repo_out(repo, include_intel=False),
+        "summary": _repo_summary(account),
+        "message": (
+            f"{repo.name} removed from your portfolio evidence"
+            if excluded
+            else f"{repo.name} restored to your portfolio evidence"
+        ),
+    }
+
+
+def _apply_exclusion(db: Session, user: User, repos: list[Repository], excluded: bool) -> int:
+    """Store the portfolio choice first, then refresh derived data best-effort.
+
+    The flag is committed on its own so a slow or failing profile/matching
+    refresh can never undo a removal the user asked for.
+    """
+    changed = 0
+    for repo in repos:
+        if repo.is_excluded == excluded:
+            continue
         repo.is_excluded = excluded
         repo.excluded_at = datetime.now(timezone.utc) if excluded else None
         audit.log_event(
@@ -369,26 +431,26 @@ def _set_repository_excluded(
             repo.id,
             meta={"full_name": repo.full_name},
         )
+        changed += 1
+    if changed == 0:
+        return 0
+    db.commit()
+
+    try:
         profile = get_or_create_profile(db, user)
         profile.profile_completeness = compute_completeness(profile)
         refresh_embedding(db, profile)
         rebuild_profile_analysis(db, profile, force_llm=False)
         db.commit()
-        try:
-            recalculate_for_user(db, user, company_limit=60)
-            db.commit()
-        except Exception:
-            db.rollback()
-        db.refresh(user)
-    return {
-        "repository": repo_out(repo, include_intel=False),
-        "summary": _repo_summary(account),
-        "message": (
-            f"{repo.name} removed from your portfolio evidence"
-            if excluded
-            else f"{repo.name} restored to your portfolio evidence"
-        ),
-    }
+    except Exception:  # noqa: BLE001 - derived data must not undo the choice
+        db.rollback()
+    try:
+        recalculate_for_user(db, user, company_limit=60)
+        db.commit()
+    except Exception:  # noqa: BLE001 - matches are refreshed on the next run
+        db.rollback()
+    db.refresh(user)
+    return changed
 
 
 @router.get("/analysis")

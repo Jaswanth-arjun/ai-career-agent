@@ -239,6 +239,70 @@ def test_repository_can_be_removed_and_restored(client, auth, db, user_session):
     assert missing.status_code == 404
 
 
+def test_repositories_can_be_removed_in_bulk(client, auth, db, user_session):
+    user = factories.get_user(db, user_session["email"])
+    alpha = factories.add_project(db, user.id, "alpha", ["Python"])
+    beta = factories.add_project(db, user.id, "beta", ["Python"], is_fork=True)
+    gamma = factories.add_project(db, user.id, "gamma", ["Python"])
+    db.commit()
+
+    removed = client.post(
+        "/api/github/repositories/bulk-exclude",
+        json={"repository_ids": [alpha.id, beta.id], "excluded": True},
+        headers=auth,
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["changed"] == 2
+    assert removed.json()["summary"]["total"] == 3
+    assert removed.json()["summary"]["included"] == 1
+    assert removed.json()["summary"]["excluded"] == 2
+
+    listed = client.get("/api/github/repositories", headers=auth).json()
+    assert {r["name"]: r["is_excluded"] for r in listed["repositories"]} == {
+        "alpha": True,
+        "beta": True,
+        "gamma": False,
+    }
+
+    restored = client.post(
+        "/api/github/repositories/bulk-exclude",
+        json={"repository_ids": [alpha.id], "excluded": False},
+        headers=auth,
+    )
+    assert restored.status_code == 200
+    assert restored.json()["changed"] == 1
+    assert restored.json()["summary"]["excluded"] == 1
+
+    empty = client.post(
+        "/api/github/repositories/bulk-exclude",
+        json={"repository_ids": [], "excluded": True},
+        headers=auth,
+    )
+    assert empty.status_code == 400
+
+
+def test_removal_is_kept_when_the_refresh_fails(client, auth, db, user_session, monkeypatch):
+    """A failing profile/matching refresh must never undo the user's removal."""
+    import app.api.routes.github as github_routes
+
+    user = factories.get_user(db, user_session["email"])
+    repo = factories.add_project(db, user.id, "noisy-fork", ["Python"], is_fork=True)
+    db.commit()
+
+    def boom(*args, **kwargs):
+        raise ValueError("could not convert string to float: '['")
+
+    monkeypatch.setattr(github_routes, "recalculate_for_user", boom)
+
+    resp = client.post(f"/api/github/repositories/{repo.id}/exclude", headers=auth)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["repository"]["is_excluded"] is True
+
+    listed = client.get("/api/github/repositories", headers=auth).json()
+    assert listed["summary"]["excluded"] == 1
+    assert [r["name"] for r in listed["repositories"] if not r["is_excluded"]] == []
+
+
 def test_github_status_defaults(client, auth):
     resp = client.get("/api/github/status", headers=auth)
     assert resp.status_code == 200

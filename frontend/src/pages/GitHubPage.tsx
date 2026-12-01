@@ -11,6 +11,7 @@ import {
   Link2,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Sparkles,
   Star,
@@ -46,6 +47,8 @@ export default function GitHubPage() {
   const [busy, setBusy] = useState("");
   const [repoBusy, setRepoBusy] = useState("");
   const [showExcluded, setShowExcluded] = useState(false);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
 
   if (params.get("connected")) {
     // one-shot toast handled visually below; avoid re-firing
@@ -59,11 +62,31 @@ export default function GitHubPage() {
       const action = repo.is_excluded ? "include" : "exclude";
       const res = await post<any>(`/github/repositories/${repo.id}/${action}`);
       toast.success(res.message);
+      setSelected((prev) => prev.filter((id) => id !== repo.id));
       await Promise.all([repositories.reload(), analysis.reload(), status.reload()]);
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
       setRepoBusy("");
+    }
+  };
+
+  const bulkToggle = async (excluded: boolean) => {
+    const ids = (excluded ? toRemove : toRestore).map((r: any) => r.id);
+    if (ids.length === 0) return;
+    setBusy(excluded ? "bulk-remove" : "bulk-restore");
+    try {
+      const res = await post<any>("/github/repositories/bulk-exclude", {
+        repository_ids: ids,
+        excluded,
+      });
+      toast.success(res.message);
+      setSelected([]);
+      await Promise.all([repositories.reload(), analysis.reload(), status.reload()]);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
     }
   };
 
@@ -160,7 +183,27 @@ export default function GitHubPage() {
   const projects: any[] = analysis.data?.projects || [];
   const allRepos: any[] = repositories.data?.repositories || [];
   const excludedCount = allRepos.filter((r) => r.is_excluded).length;
-  const shownRepos = allRepos.filter((r) => showExcluded || !r.is_excluded);
+  const search = query.trim().toLowerCase();
+  const shownRepos = allRepos
+    .filter((r) => showExcluded || !r.is_excluded)
+    .filter(
+      (r) =>
+        !search ||
+        `${r.name} ${r.description || ""} ${r.language || ""}`.toLowerCase().includes(search),
+    )
+    .sort((a, b) => (b.stars || 0) - (a.stars || 0) || String(a.name).localeCompare(String(b.name)));
+  const selectedRepos = allRepos.filter((r) => selected.includes(r.id));
+  const toRemove = selectedRepos.filter((r) => !r.is_excluded);
+  const toRestore = selectedRepos.filter((r) => r.is_excluded);
+  const allShownSelected = shownRepos.length > 0 && shownRepos.every((r) => selected.includes(r.id));
+  const toggleSelected = (id: string) =>
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleSelectAll = () =>
+    setSelected((prev) =>
+      allShownSelected
+        ? prev.filter((id) => !shownRepos.some((r) => r.id === id))
+        : Array.from(new Set([...prev, ...shownRepos.map((r) => r.id)])),
+    );
 
   return (
     <div className="space-y-6">
@@ -283,11 +326,11 @@ export default function GitHubPage() {
           )}
 
           <Card>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div>
-                <CardTitle>All repositories</CardTitle>
+                <CardTitle>Repositories in your portfolio</CardTitle>
                 <p className="text-xs text-slate-500">
-                  {allRepos.length} synced · {allRepos.length - excludedCount} in your portfolio
+                  {allRepos.length} synced · {allRepos.length - excludedCount} kept
                   {excludedCount > 0 ? ` · ${excludedCount} removed` : ""}
                 </p>
               </div>
@@ -306,7 +349,7 @@ export default function GitHubPage() {
               <EmptyState
                 icon={Github}
                 title="No repositories imported yet"
-                description="Sync to catalogue every public repository on the account."
+                description="Sync to catalogue every repository on the account."
                 action={
                   <Button size="sm" icon={RefreshCw} onClick={sync} loading={busy === "sync"}>
                     Sync now
@@ -314,52 +357,126 @@ export default function GitHubPage() {
                 }
               />
             ) : (
-              <div className="mt-4 max-h-[420px] divide-y divide-ink-700/50 overflow-y-auto rounded-xl border border-ink-700/60">
-                {shownRepos.map((repo) => (
-                  <div
-                    key={repo.id}
-                    className={cn("flex items-center gap-3 px-3 py-2", repo.is_excluded && "opacity-60")}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <a
-                        href={repo.html_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-1.5 truncate text-xs font-medium text-slate-100 hover:text-brand-300"
-                      >
-                        {repo.name}
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </a>
-                      <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                        <span>{repo.language || "—"}</span>
-                        <span className="flex items-center gap-0.5">
-                          <Star className="h-3 w-3" /> {repo.stars}
-                        </span>
-                        <span>
-                          {repo.analysis_status === "analyzed"
-                            ? "Analysed"
-                            : repo.detail_synced
-                              ? "Evidence synced"
-                              : "Metadata only"}
-                        </span>
-                        {repo.is_fork && <span className="text-amber-400">fork</span>}
-                        {repo.is_archived && <span>archived</span>}
-                        {repo.is_excluded && <span className="text-rose-300">removed</span>}
-                      </p>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant={repo.is_excluded ? "secondary" : "ghost"}
-                      icon={repo.is_excluded ? RotateCcw : Trash2}
-                      loading={repoBusy === repo.id}
-                      onClick={() => toggleRepo(repo)}
-                      title={repo.is_excluded ? "Restore to portfolio" : "Remove from portfolio"}
-                    >
-                      {repo.is_excluded ? "Restore" : "Remove"}
-                    </Button>
+              <>
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                    <input
+                      className="input pl-9"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Search by name, description or language"
+                    />
                   </div>
-                ))}
-              </div>
+                  <Button variant="outline" size="sm" onClick={toggleSelectAll} disabled={shownRepos.length === 0}>
+                    {allShownSelected ? "Clear selection" : `Select all shown (${shownRepos.length})`}
+                  </Button>
+                </div>
+
+                {selected.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-brand-500/40 bg-brand-500/10 px-3 py-2">
+                    <span className="text-xs font-medium text-slate-100">{selected.length} selected</span>
+                    {toRemove.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        icon={Trash2}
+                        loading={busy === "bulk-remove"}
+                        onClick={() => bulkToggle(true)}
+                      >
+                        Remove {toRemove.length}
+                      </Button>
+                    )}
+                    {toRestore.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={RotateCcw}
+                        loading={busy === "bulk-restore"}
+                        onClick={() => bulkToggle(false)}
+                      >
+                        Restore {toRestore.length}
+                      </Button>
+                    )}
+                    <button
+                      type="button"
+                      className="ml-auto text-xs text-slate-400 hover:text-white"
+                      onClick={() => setSelected([])}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+
+                <div className="mt-3 max-h-[520px] overflow-y-auto rounded-xl border border-ink-700/60">
+                  {shownRepos.length === 0 ? (
+                    <p className="px-3 py-8 text-center text-xs text-slate-500">
+                      {search ? `No repositories match “${query}”.` : "Every repository is currently removed."}
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-ink-700/50">
+                      {shownRepos.map((repo) => (
+                        <li
+                          key={repo.id}
+                          className={cn(
+                            "flex items-center gap-3 px-3 py-2.5 transition",
+                            selected.includes(repo.id) ? "bg-brand-500/10" : "hover:bg-ink-850/60",
+                            repo.is_excluded && "opacity-60",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${repo.name}`}
+                            className="h-4 w-4 shrink-0 cursor-pointer rounded border-ink-600 bg-ink-800 accent-brand-500"
+                            checked={selected.includes(repo.id)}
+                            onChange={() => toggleSelected(repo.id)}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <a
+                              href={repo.html_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center gap-1.5 truncate text-sm font-medium text-slate-100 hover:text-brand-300"
+                            >
+                              {repo.name}
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                            <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                              <span>{repo.language || "—"}</span>
+                              <span className="flex items-center gap-0.5">
+                                <Star className="h-3 w-3" /> {repo.stars}
+                              </span>
+                              <span>
+                                {repo.analysis_status === "analyzed"
+                                  ? "Analysed"
+                                  : repo.detail_synced
+                                    ? "Evidence synced"
+                                    : "Metadata only"}
+                              </span>
+                              {repo.is_fork && <span className="text-amber-400">fork</span>}
+                              {repo.is_archived && <span>archived</span>}
+                              {repo.is_excluded && <span className="text-rose-300">removed</span>}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={repo.is_excluded ? RotateCcw : Trash2}
+                            loading={repoBusy === repo.id}
+                            onClick={() => toggleRepo(repo)}
+                            title={repo.is_excluded ? "Restore to portfolio" : "Remove from portfolio"}
+                            aria-label={repo.is_excluded ? `Restore ${repo.name}` : `Remove ${repo.name}`}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500">
+                  Tick the repositories you don't need and remove them together. Removed ones only leave this
+                  app's portfolio — nothing is deleted from GitHub, and you can restore them any time.
+                </p>
+              </>
             )}
           </Card>
 
