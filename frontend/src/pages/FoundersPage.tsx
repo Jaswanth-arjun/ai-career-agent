@@ -29,13 +29,21 @@ export default function FoundersPage() {
   const [q, setQ] = useState("");
   const [hasEmail, setHasEmail] = useState(false);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [matchedOnly, setMatchedOnly] = useState(false);
   const [confirming, setConfirming] = useState<any | null>(null);
   const [suppressing, setSuppressing] = useState<any | null>(null);
   const [busy, setBusy] = useState("");
 
   const { data, loading, error, reload } = useApi<any>(
-    () => get("/founders", { q: q || undefined, has_email: hasEmail || undefined, verified_only: verifiedOnly || undefined, page_size: 60 }),
-    [q, hasEmail, verifiedOnly],
+    () =>
+      get("/founders", {
+        q: q || undefined,
+        has_email: hasEmail || undefined,
+        verified_only: verifiedOnly || undefined,
+        matched_only: matchedOnly || undefined,
+        page_size: 60,
+      }),
+    [q, hasEmail, verifiedOnly, matchedOnly],
   );
 
   const draft = async (founder: any) => {
@@ -93,6 +101,15 @@ export default function FoundersPage() {
               className="h-4 w-4 rounded border-ink-600 bg-ink-900"
             />
             Verified only
+          </label>
+          <label className="flex items-center gap-2 pb-2 text-sm text-slate-300">
+            <input
+              type="checkbox"
+              checked={matchedOnly}
+              onChange={(e) => setMatchedOnly(e.target.checked)}
+              className="h-4 w-4 rounded border-ink-600 bg-ink-900"
+            />
+            Matched startups only
           </label>
         </div>
       </Card>

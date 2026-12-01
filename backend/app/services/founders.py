@@ -30,7 +30,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Founder, FounderContact, StartupCompany
+from app.models import Founder, FounderContact, Job, StartupCompany
 from app.core.timeutils import ensure_utc
 from app.services.ai.guard import sanitize_external
 from app.services.ai.prompts import FOUNDER_SCHEMA, FOUNDER_SYSTEM, founder_prompt
@@ -495,6 +495,30 @@ JSONLD_BLOCK_RE = re.compile(
 )
 
 
+def _emails_from_job_postings(db: Session, company: StartupCompany) -> list[tuple[str, str]]:
+    """Company-branded addresses published inside the company's own postings."""
+    rows = db.execute(
+        select(Job.job_description, Job.application_url, Job.source_url)
+        .where(Job.startup_id == company.id, Job.job_description != "")
+        .order_by(Job.posted_at.desc().nullslast())
+        .limit(10)
+    ).all()
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for description, application_url, source_url in rows:
+        url = application_url or source_url
+        for candidate in extract_emails(description or ""):
+            if candidate in seen or not _is_usable_contact_email(candidate):
+                continue
+            if is_likely_personal_email(candidate):
+                continue
+            if not _matches_company_mail_domain(candidate, company):
+                continue
+            seen.add(candidate)
+            pairs.append((candidate, url or ""))
+    return pairs
+
+
 def _emails_from_html(raw_html: str) -> list[str]:
     if not raw_html:
         return []
@@ -538,12 +562,14 @@ def _is_news_url(url: str) -> bool:
 
 def _page_kind(url: str) -> str:
     lowered = (url or "").lower()
+    # A registry URL contains "companies", so it must be classified before the
+    # generic "company" team-page pattern.
+    if "ycombinator.com/companies/" in lowered:
+        return "registry"
     if re.search(r"(team|people|leadership|founders?|about|company)", lowered):
         return "team"
     if _is_contact_url(url):
         return "contact"
-    if "ycombinator.com/companies/" in lowered:
-        return "registry"
     return "homepage"
 
 
@@ -910,6 +936,33 @@ def _person_contacts(raw_html: str, name: str) -> tuple[str, str]:
                 break
     profile = _profile_url_from_html(block_html, name) or _profile_url_from_html(raw_html, name)
     return email, profile
+
+
+def _email_across_pages(pages: list[dict], name: str, evidence_url: str) -> tuple[str, str]:
+    """A published address for this person on any fetched page.
+
+    Team cards often omit the address while the registry page (YC) or another
+    company page publishes it in a founder description. The identity-evidence
+    page is checked first, then registries, then the rest of the fetched pages.
+    A page is only consulted when it also names the person, and
+    ``_person_contacts`` still requires the mailbox to match their first name
+    (or first + surname), so a shared role mailbox or a colleague's address is
+    never attributed. Returns ``(email, source_url)``.
+    """
+    ordered = sorted(
+        pages,
+        key=lambda page: (
+            0 if page.get("url") == evidence_url else 1,
+            0 if page.get("kind") == "registry" else 1,
+        ),
+    )
+    for page in ordered:
+        if not _name_in_text(page.get("text") or "", name):
+            continue
+        email, _ = _person_contacts(page.get("html") or "", name)
+        if email and is_likely_personal_email(email) and _is_usable_contact_email(email):
+            return email, page.get("url") or ""
+    return "", ""
 
 
 FOUNDER_DESIGNATION_RE = re.compile(r"\b(co[- ]?founder|founder)\b", re.IGNORECASE)
@@ -1503,6 +1556,11 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 continue
             seen_general.add(candidate)
             general_pairs.append((candidate, page["url"]))
+    # Some startups publish a mailbox only inside their job postings
+    # ("send your CV to jobs@...") and never on the site itself.
+    if not general_pairs:
+        general_pairs = _emails_from_job_postings(db, company)
+
     general_email, general_email_source = "", ""
     if general_pairs:
         general_email, general_email_source = min(
@@ -1522,6 +1580,9 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
     updated = 0
     kept: list[Founder] = []
     skipped_candidates: list[dict] = []
+    # Re-parsing a page's HTML for every stored founder is expensive on large
+    # team pages; cache the addresses found per page for re-verification.
+    page_email_cache: dict[str, set[str]] = {}
     for person in candidates[:20]:
         name = sanitize_external(_clean_person_name(str(person.get("name") or "")), 120).strip()
         designation = sanitize_external(str(person.get("designation") or ""), 200).strip()
@@ -1645,11 +1706,22 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         # the role text sits next to the name in the fetched excerpt.
         designation_status = "VERIFIED" if role_adjacent else "PARTIALLY_VERIFIED"
         block_email, block_profile = _person_contacts(evidence["html"], name)
+        email_source_url = evidence["url"]
+        if not block_email:
+            # Team cards often omit the address while a registry page or another
+            # company page publishes it beside this person's name.
+            block_email, found_on = _email_across_pages(pages, name, evidence["url"])
+            email_source_url = found_on or evidence["url"]
         email = sanitize_external(str(person.get("public_email") or ""), 320).strip().lower()
         if email and email != block_email:
             # A model-supplied address is only accepted when the same address is
-            # published inside this person's own block on the evidence page.
+            # published verbatim for this person on a fetched page.
             email = ""
+        if not email and block_email:
+            # Deterministic extraction (registry cards, team-page mailto links)
+            # does not always reach the model's person object; the validated
+            # verbatim address found beside this person is authoritative.
+            email = block_email
         profile_url = block_profile or str(
             person.get("_registry_profile_url") or person.get("profile_url") or ""
         ).strip()[:800]
@@ -1720,14 +1792,14 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
         if contact_status == "VERIFIED_PUBLIC_EMAIL" and not existing.public_email:
             existing.public_email = email[:320]
             existing.email_verification_status = email_status
-            existing.email_source = "listed verbatim beside this person on the page above"
+            existing.email_source = f"listed verbatim on {email_source_url}"[:300]
             db.add(
                 FounderContact(
                     founder_id=existing.id,
                     contact_type="email",
                     value=email[:600],
                     verification_status="public_listed",
-                    source_url=evidence["url"][:800],
+                    source_url=email_source_url[:800],
                     is_public=True,
                 )
             )
@@ -1741,7 +1813,27 @@ def discover_founders(db: Session, company: StartupCompany, force: bool = False)
                 and existing.email_verification_status == "public_listed"
                 and (existing.email_source or "").startswith("listed verbatim")
             ):
-                page_emails = {e.lower() for e in _emails_from_html(evidence["html"])}
+                # Re-verify against the page the address was published on, not
+                # only the identity-evidence page (it may be the registry page).
+                source_url = (
+                    (existing.email_source or "")
+                    .split("listed verbatim on ", 1)[-1]
+                    .strip()
+                )
+                source_page = next(
+                    (page for page in pages if page.get("url") == source_url), None
+                )
+                page_emails: set[str] = set()
+                for page in [source_page] if source_page is not None else pages:
+                    if page is None:
+                        continue
+                    cache_key = page.get("url") or ""
+                    if cache_key not in page_email_cache:
+                        page_email_cache[cache_key] = {
+                            value.lower()
+                            for value in _emails_from_html(page.get("html") or "")
+                        }
+                    page_emails |= page_email_cache[cache_key]
                 if (
                     existing.public_email.lower() not in page_emails
                     or not is_likely_personal_email(existing.public_email)

@@ -197,6 +197,29 @@ export interface Job {
   startup?: Startup | null;
 }
 
+export interface StartupContactSummary {
+  id: string;
+  name: string;
+  designation: string;
+  email: string;
+  email_available: boolean;
+  contact_status?: string;
+  contact_page_url?: string;
+  contact_form_url?: string;
+  public_profile_url?: string;
+}
+
+export interface StartupContacts {
+  founders: StartupContactSummary[];
+  company_email: string;
+  company_email_source?: string;
+  verified_emails: string[];
+  contactable_founder_count: number;
+  has_contact: boolean;
+  contact_page_url?: string;
+  contact_form_url?: string;
+}
+
 export interface StartupMatch {
   id: string;
   startup_id: string;
@@ -221,6 +244,7 @@ export interface StartupMatch {
   calculated_at?: string;
   ai_mode: string;
   startup?: Startup;
+  contacts?: StartupContacts;
 }
 
 export interface JobMatch {

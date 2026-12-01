@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import Pagination, get_current_user, pagination
 from app.db.session import get_db
-from app.models import Founder, FounderContact, StartupCompany, SuppressionEntry, User
+from app.models import CandidateStartupMatch, Founder, FounderContact, StartupCompany, SuppressionEntry, User
 from app.schemas.requests import FounderContactRequest, SuppressionRequest
 from app.services import audit
 from app.services.serializers import founder_out
@@ -22,6 +22,7 @@ def list_founders(
     startup_id: str | None = None,
     verified_only: bool = False,
     has_email: bool = False,
+    matched_only: bool = False,
     page: Pagination = Depends(pagination),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -38,6 +39,12 @@ def list_founders(
         stmt = stmt.where(Founder.verified.is_(True))
     if has_email:
         stmt = stmt.where(Founder.public_email != "")
+    if matched_only:
+        matched_ids = select(CandidateStartupMatch.startup_id).where(
+            CandidateStartupMatch.user_id == user.id,
+            CandidateStartupMatch.status != "dismissed",
+        )
+        stmt = stmt.where(Founder.startup_id.in_(matched_ids))
 
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = list(

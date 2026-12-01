@@ -50,13 +50,56 @@ def test_domain_style_name_guesses_its_own_domain(db, monkeypatch):
     def fake_fetch(url: str):
         calls.append(url)
         if url == "https://raycast.com":
-            return _page(True, "Raycast is a launcher for your Mac", [], url)
+            return _page(
+                True,
+                "Raycast is a launcher for your Mac that keeps everything you need one shortcut away. "
+                "Search, manage windows and automate your day without leaving the keyboard.",
+                [],
+                url,
+            )
         return _page(False)
 
     monkeypatch.setattr(research, "research_website", fake_fetch)
 
     assert research.resolve_company_website(company) == "https://raycast.com"
     assert calls[0] == "https://raycast.com"
+
+
+def test_category_suffix_name_resolves_to_its_own_tld(db, monkeypatch):
+    """"Cortea AI" lives at cortea.ai, not at corteaai.com."""
+    company = factories.make_company(db, "Cortea AI", technologies=["Python"])
+    company.website = ""
+    company.source_urls = [
+        "https://www.arbeitnow.com/jobs/companies/cortea-ai/senior-staff-platform-engineer-berlin-329053"
+    ]
+    db.commit()
+
+    assert research._guess_candidate_urls(company)[0] == "https://cortea.ai"
+
+    def fake_fetch(url: str):
+        if url in {"https://cortea.ai", "https://www.cortea.ai"}:
+            return _page(
+                True,
+                "AI audit agents for professional audit firms. Cortea AI runs the full audit "
+                "workflow, from evidence collection to reporting, so audit teams can spend "
+                "their time on judgement instead of chasing documents.",
+                [],
+                "https://cortea.ai/",
+            )
+        return _page(False)
+
+    monkeypatch.setattr(research, "research_website", fake_fetch)
+    assert research._guess_company_website(company) == "https://cortea.ai"
+
+
+def test_parked_page_never_confirms_a_guess(db, monkeypatch):
+    company = factories.make_company(db, "Cortea AI", technologies=["Python"])
+    company.website = ""
+    company.source_urls = []
+    db.commit()
+
+    monkeypatch.setattr(research, "research_website", lambda url: _page(True, "Cortea", [], url))
+    assert research._guess_company_website(company) == ""
 
 
 def test_guess_is_rejected_when_the_page_never_names_the_company(db, monkeypatch):

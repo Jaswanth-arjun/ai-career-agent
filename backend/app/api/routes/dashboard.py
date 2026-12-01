@@ -233,19 +233,23 @@ def daily_opportunities(
     for match in rows:
         item = startup_match_out(match)
         item["saved"] = match.startup_id in saved_ids
-        item["verified_contact"] = next(
-            (
-                {
-                    "id": f.id,
-                    "name": f.name,
-                    "designation": f.designation,
-                    "has_email": bool(f.public_email),
-                    "email_verification_status": f.email_verification_status,
-                }
-                for f in sorted(match.startup.founders, key=lambda f: f.seniority_rank)
-            ),
-            None,
-        ) if match.startup else None
+        contacts = item.get("contacts") or {"founders": [], "company_email": ""}
+        founders = contacts.get("founders") or []
+        # Prefer a founder whose address is actually published, so the daily list
+        # answers "who can I email?" rather than just naming the most senior person.
+        best = next((f for f in founders if f["email_available"]), founders[0] if founders else None)
+        item["verified_contact"] = (
+            {
+                "id": best["id"],
+                "name": best["name"],
+                "designation": best["designation"],
+                "email": best["email"],
+                "has_email": best["email_available"],
+                "email_verification_status": best["email_verification_status"],
+            }
+            if best
+            else None
+        )
         existing_email = db.execute(
             select(EmailDraft.id, EmailDraft.status)
             .where(EmailDraft.user_id == user.id, EmailDraft.startup_id == match.startup_id)

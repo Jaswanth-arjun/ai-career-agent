@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Briefcase, Eye, Mail, X } from "lucide-react";
-import { errorMessage, post } from "../lib/api";
+import { Briefcase, Eye, Mail, Radar, X } from "lucide-react";
+import { errorMessage, get, post } from "../lib/api";
 import { useToast } from "../context/ToastContext";
 import { cn, prettyStatus, qualityTone, QUALITY_LABELS, recommendationTone, RECOMMENDATION_LABELS, relativeTime, scoreTone } from "../lib/format";
 import type { JobMatch, StartupMatch } from "../lib/types";
@@ -26,12 +26,13 @@ export function StartupMatchCard({ match, onChanged }: { match: StartupMatch; on
     }
   };
 
-  const draft = async () => {
-    setBusy("email");
+  const draft = async (founderId?: string) => {
+    setBusy(founderId ? `email-${founderId}` : "email");
     try {
       const res = await post<any>("/emails/generate", {
         startup_id: match.startup_id,
-        mode: match.has_active_job ? "job_opening" : "founder_outreach",
+        founder_id: founderId,
+        mode: founderId ? "founder_outreach" : match.has_active_job ? "job_opening" : "founder_outreach",
       });
       if (res.draft) navigate(`/email-studio/${res.draft.id}`);
       else navigate("/email-studio");
@@ -41,6 +42,24 @@ export function StartupMatchCard({ match, onChanged }: { match: StartupMatch; on
       setBusy("");
     }
   };
+
+  const findFounders = async () => {
+    setBusy("research");
+    try {
+      const res = await get<any>(`/startups/${match.startup_id}/research`, { refresh: true });
+      toast.success(
+        `Found ${res.founders?.founders ?? 0} founder(s)${res.startup?.public_email ? ` & ${res.startup.public_email}` : ""}.`,
+      );
+      onChanged?.();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const contacts = match.contacts;
+  const founders = contacts?.founders || [];
 
   return (
     <div className="surface flex flex-col gap-3 p-4">
@@ -105,13 +124,62 @@ export function StartupMatchCard({ match, onChanged }: { match: StartupMatch; on
         </div>
       )}
 
+      <div className="rounded-xl border border-ink-700/60 bg-ink-850/40 px-3 py-2 text-[11px]">
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="font-semibold uppercase tracking-wide text-slate-400">Founders &amp; emails</span>
+          {(!founders.length || !contacts?.has_contact) && (
+            <button
+              type="button"
+              onClick={findFounders}
+              disabled={busy === "research"}
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-brand-300 hover:text-brand-200 disabled:opacity-50"
+            >
+              <Radar className="h-3 w-3" />
+              {busy === "research" ? "Scanning…" : founders.length ? "Refresh contacts" : "Find founders"}
+            </button>
+          )}
+        </div>
+        {founders.length > 0 ? (
+          <div className="space-y-1.5">
+            {founders.slice(0, 3).map((f) => (
+              <div key={f.id} className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-slate-200">
+                    {f.name}
+                    {f.designation ? <span className="text-slate-500"> · {f.designation}</span> : null}
+                  </p>
+                  <p className={cn("truncate text-[10px]", f.email ? "text-emerald-300" : "text-slate-500")}>
+                    {f.email || "No public email"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => draft(f.id)}
+                  disabled={busy === `email-${f.id}`}
+                  className="shrink-0 rounded-md border border-ink-700 px-2 py-0.5 text-[10px] text-slate-200 hover:border-brand-500/50 hover:text-brand-200"
+                >
+                  {busy === `email-${f.id}` ? "…" : "Email"}
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[10px] text-slate-500">No founders scanned yet for this startup.</p>
+        )}
+        {contacts?.company_email && (
+          <p className="mt-1.5 truncate border-t border-ink-700/50 pt-1 text-[10px] text-emerald-300">
+            Company mail: {contacts.company_email}
+          </p>
+        )}
+      </div>
+
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-ink-700/60 pt-3">
         <Link to={`/startups/${match.startup_id}`}>
           <Button size="sm" variant="secondary">
             Details
           </Button>
         </Link>
-        <Button size="sm" icon={Mail} onClick={draft} loading={busy === "email"}>
+        <Button size="sm" icon={Mail} onClick={() => draft()} loading={busy === "email"}>
           Draft email
         </Button>
         <Button

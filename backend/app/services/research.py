@@ -257,39 +257,110 @@ def _company_name_tokens(name: str) -> list[str]:
     return [t for t in re.split(r"[^a-z0-9]+", (name or "").lower()) if len(t) > 2]
 
 
-def _guess_company_website(company: StartupCompany) -> str:
-    """Try the obvious domains for a company name or ATS token.
+# Words that name a category rather than the brand, so "Cortea AI" is really
+# just "cortea" and its site is cortea.ai rather than corteaai.com. Industry
+# words (robotics, analytics) are deliberately absent: dropping them would let
+# a guessed "acme.com" pass the content check for "Acme Robotics".
+GENERIC_NAME_SUFFIXES = {
+    "ai", "io", "co", "app", "dev", "tech", "hq", "labs", "lab", "gmbh",
+    "inc", "llc", "ltd", "ag", "ug", "software", "systems", "studio",
+    "studios", "group", "digital", "solutions", "ventures", "com", "net", "org",
+}
+# Suffixes that also decide the TLD the brand is likely to use (cortea.ai).
+DOMAIN_SUFFIXES = {"ai", "io", "co", "app", "dev", "tech", "hq"}
 
-    A guess is accepted only when the fetched page actually names the company,
-    so a wrong guess can never silently become this company's website.
+TLD_ORDER = (".com", ".ai", ".io", ".co", ".dev", ".app", ".tech", ".de")
+MAX_GUESS_CANDIDATES = 10
+
+
+def _guess_candidates(company: StartupCompany) -> list[tuple[str, bool]]:
+    """Ordered domains worth trying, each with whether it needs the full name.
+
+    A domain made by dropping a category word ("Cortea AI" -> cortea.ai) is a
+    weaker guess, so its page must show the whole company name; a domain that
+    keeps every name word only needs one distinctive token.
     """
-    token = (company.ats_token or "").strip().lower()
-    if not token:
-        token = re.sub(r"[^a-z0-9]+", "", (company.name or "").lower())[:40]
     name = (company.name or "").strip().lower()
-    candidates: list[str] = []
+    urls: list[str] = []
     # Some companies are named after their domain ("Lemon.io", "Raycast.com").
     dotted = re.sub(r"[^a-z0-9.-]+", "", name)
     if re.fullmatch(r"[a-z0-9-]+(\.[a-z]{2,10}){1,2}", dotted or ""):
-        candidates.append(f"https://{dotted}")
-    if token and len(token) >= 3:
-        for tld in (".com", ".io", ".ai", ".co", ".dev", ".app", ".tech"):
-            candidate = f"https://{token}{tld}"
-            if candidate not in candidates:
-                candidates.append(candidate)
+        urls.append(f"https://{dotted}")
+
+    words = [w for w in re.split(r"[^a-z0-9]+", name) if w]
+    bases: list[tuple[str, str, bool]] = []  # (label, first TLD, needs full name)
+    if words:
+        trimmed = list(words)
+        dropped = ""
+        while True:
+            base = "".join(trimmed)
+            if len(base) >= 4:
+                preferred = f".{dropped}" if dropped in DOMAIN_SUFFIXES else ""
+                # A dropped category suffix ("Cortea AI") means the brand alone
+                # is the domain, so that candidate goes first.
+                if dropped in DOMAIN_SUFFIXES:
+                    bases.insert(0, (base, preferred, True))
+                else:
+                    bases.append((base, preferred, bool(dropped)))
+            if len(trimmed) > 1 and trimmed[-1] in GENERIC_NAME_SUFFIXES:
+                dropped = trimmed[-1]
+                trimmed = trimmed[:-1]
+            else:
+                break
+    ats = re.sub(r"[^a-z0-9]+", "", (company.ats_token or "").lower())
+    if len(ats) >= 4:
+        bases.insert(0, (ats, "", False))
+
+    detailed: dict[str, bool] = {url: False for url in urls}
+    for base, preferred, needs_name in bases:
+        expanded: list[str] = []
+        if "." in base:
+            expanded.append(f"https://{base}")
+        else:
+            order = ([preferred] if preferred else []) + [
+                tld for tld in TLD_ORDER if tld != preferred
+            ]
+            expanded.extend(f"https://{base}{tld}" for tld in order)
+            if len(words) > 1:
+                expanded.append(f"https://{'-'.join(words)}.com")
+        for url in expanded:
+            # First rule wins: a domain also reachable from the full name keeps
+            # the weaker evidence requirement it was added with.
+            detailed.setdefault(url, needs_name)
+    return list(detailed.items())[:MAX_GUESS_CANDIDATES]
+
+
+def _guess_candidate_urls(company: StartupCompany) -> list[str]:
+    """Just the ordered domains, without each candidate's evidence rule."""
+    return [url for url, _ in _guess_candidates(company)]
+
+
+def _guess_company_website(company: StartupCompany) -> str:
+    """Try the obvious domains for a company name or ATS token.
+
+    A guess is accepted only when the fetched page names the company, so a
+    wrong guess can never silently become this company's website.
+    """
+    candidates = _guess_candidates(company)
     if not candidates:
         return ""
     # Short names like "25H" match almost any page, so a guess needs a token
-    # distinctive enough to prove the site is really this company.
+    # distinctive enough (and long enough) to prove the site is this company.
     tokens = [t for t in _company_name_tokens(company.name) if len(t) >= 4]
     if not tokens:
         return ""
-    for candidate in candidates[:5]:
+    name_phrase = re.sub(r"\s+", " ", (company.name or "").strip().lower())
+    for candidate, needs_full_name in candidates:
         page = research_website(candidate)
         if not page.get("ok"):
             continue
-        text = (page.get("text") or "").lower()
-        if not tokens or any(token_ in text for token_ in tokens):
+        text = re.sub(r"\s+", " ", (page.get("text") or "").lower())
+        # Parked domains answer 200 with a near-empty page; those prove nothing.
+        if len(text) < 120:
+            continue
+        if needs_full_name and name_phrase not in text:
+            continue
+        if any(token_ in text for token_ in tokens):
             company.verification_notes = (
                 f"Website resolved from domain guess {candidate} and confirmed by page content."
             )[:2000]
@@ -312,6 +383,55 @@ def _listing_page_website(company: StartupCompany) -> str:
                 f"Website resolved from the {domain} listing page {candidate}."
             )[:2000]
             return inferred
+    return ""
+
+
+def _brave_company_website(company: StartupCompany) -> str:
+    """Resolve an official company website via Brave Search when configured."""
+    if not settings.brave_search_api_key or not (company.name or "").strip():
+        return ""
+    tokens = [t for t in _company_name_tokens(company.name) if len(t) >= 3]
+    if not tokens:
+        return ""
+    try:
+        import httpx
+
+        with httpx.Client(timeout=12, headers={"User-Agent": settings.discovery_user_agent}) as client:
+            resp = client.get(
+                "https://api.search.brave.com/res/v1/web/search",
+                headers={
+                    "Accept": "application/json",
+                    "X-Subscription-Token": settings.brave_search_api_key,
+                },
+                params={"q": f'"{company.name}" official website', "count": 5},
+            )
+        if resp.status_code != 200:
+            return ""
+        results = ((resp.json() or {}).get("web") or {}).get("results") or []
+    except Exception:
+        return ""
+
+    for item in results:
+        raw_url = str(item.get("url") or "").strip()
+        domain = domain_from_url(raw_url)
+        if (
+            not domain
+            or _is_ats_domain(domain)
+            or _is_listing_domain(domain)
+            or _is_asset_domain(domain)
+            or not _domain_matches_company(company, domain)
+        ):
+            continue
+        root_url = f"https://{domain}"
+        page = research_website(root_url)
+        if not page.get("ok"):
+            continue
+        text = re.sub(r"\s+", " ", (page.get("text") or "").lower())
+        if len(text) >= 120 and any(t in text for t in tokens):
+            company.verification_notes = (
+                f"Website resolved via Brave Search {root_url} and confirmed by page content."
+            )[:2000]
+            return root_url
     return ""
 
 
@@ -367,6 +487,9 @@ def resolve_company_website(company: StartupCompany) -> str:
         guessed = _guess_company_website(company)
         if guessed:
             return _adopt(guessed)
+        searched = _brave_company_website(company)
+        if searched:
+            return _adopt(searched)
     return url
 
 

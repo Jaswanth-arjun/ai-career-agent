@@ -660,6 +660,37 @@ def test_stored_testimonial_row_is_pruned_on_reverification(db, monkeypatch):
     assert db.query(Founder).filter(Founder.startup_id == company.id).count() == 0
 
 
+def test_founder_email_published_on_the_registry_page_is_attributed(db, monkeypatch):
+    """YC publishes some founders' addresses in the company description.
+
+    The team card itself has no mailbox, so the address must be picked up from
+    the registry page — and only because that page also names the founder.
+    """
+    company = _company(db, source_urls=[REGISTRY_URL])
+    yc_with_email = (
+        "<html><body><h3>Active Founders</h3>"
+        '<a href="/founders/123-jane-doe"><span>Jane Doe</span></a>'
+        "<p>Founder/CEO</p>"
+        "<p>Jane Doe is the founder and CEO of Acme Test, a company building supply "
+        "software for industrial manufacturers across Europe.</p>"
+        "<h3>Our Team</h3>"
+        f'<p>Reach Jane at <a href="mailto:jane@{company.domain}">jane@{company.domain}</a></p>'
+        "</body></html>"
+    )
+    _mock_http(monkeypatch, {company.website: HOME_HTML, REGISTRY_URL: yc_with_email})
+
+    result = founders_mod.discover_founders(db, company, force=True)
+    db.commit()
+
+    founder = db.query(Founder).filter(Founder.startup_id == company.id).one()
+    assert founder.name == "Jane Doe"
+    assert founder.public_email == f"jane@{company.domain}"
+    assert founder.email_verification_status == "public_listed"
+    assert founder.contact_status == "VERIFIED_PUBLIC_EMAIL"
+    assert founder.email_source.endswith(REGISTRY_URL)
+    assert result["status"] == "PARTIALLY_VERIFIED"
+
+
 def test_company_published_email_is_found_on_the_contact_page(db, monkeypatch):
     """A shared company mailbox is stored on the company, not on a founder."""
     company = _company(db)

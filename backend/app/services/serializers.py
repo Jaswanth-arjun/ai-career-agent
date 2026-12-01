@@ -321,6 +321,53 @@ def startup_out(company: StartupCompany, detail: bool = False) -> dict[str, Any]
     return data
 
 
+def founder_contact_out(founder: Founder) -> dict[str, Any]:
+    """Compact, UI-facing contact card for a matched startup.
+
+    Only addresses stored with a public/user verification status are exposed.
+    An unverified or role mailbox is never returned as ``email``.
+    """
+    email_available = bool(founder.public_email) and founder.email_verification_status in {
+        "public_listed",
+        "user_verified",
+    }
+    return {
+        "id": founder.id,
+        "name": founder.name,
+        "designation": founder.designation,
+        "email": founder.public_email if email_available else "",
+        "email_available": email_available,
+        "email_verification_status": founder.email_verification_status or "unavailable",
+        "contact_status": founder.contact_status
+        or ("VERIFIED_PUBLIC_EMAIL" if email_available else "CONTACT_NOT_FOUND"),
+        "profile_url": founder.public_profile_url or "",
+        "contact_page_url": founder.contact_page_url or "",
+        "contact_form_url": founder.contact_form_url or "",
+    }
+
+
+def startup_contacts_out(company: StartupCompany) -> dict[str, Any]:
+    """Every published address attached to a company, in priority order.
+
+    This is what the daily match cards use so the founder email is visible
+    alongside the startup instead of only behind a detail page.
+    """
+    founders = sorted(company.founders, key=lambda f: (f.seniority_rank, f.name.lower()))
+    contacts = [founder_contact_out(f) for f in founders]
+    verified_emails = [c["email"] for c in contacts if c["email"]]
+    company_email = (company.public_email or "").strip()
+    return {
+        "founders": contacts,
+        "company_email": company_email,
+        "company_email_source": company.email_source or "",
+        "verified_emails": verified_emails,
+        "contactable_founder_count": len(verified_emails),
+        "has_contact": bool(verified_emails or company_email),
+        "contact_page_url": next((c["contact_page_url"] for c in contacts if c["contact_page_url"]), ""),
+        "contact_form_url": next((c["contact_form_url"] for c in contacts if c["contact_form_url"]), ""),
+    }
+
+
 def founder_out(founder: Founder) -> dict[str, Any]:
     email_available = founder.email_verification_status in {"public_listed", "user_verified"}
     contact_status = founder.contact_status or ("VERIFIED_PUBLIC_EMAIL" if email_available else "CONTACT_NOT_FOUND")
@@ -419,6 +466,7 @@ def startup_match_out(match: CandidateStartupMatch, include_startup: bool = True
     }
     if include_startup and match.startup is not None:
         data["startup"] = startup_out(match.startup)
+        data["contacts"] = startup_contacts_out(match.startup)
     return data
 
 

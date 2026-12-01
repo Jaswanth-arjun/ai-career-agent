@@ -10,8 +10,11 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.timeutils import ensure_utc
 from app.models import (
+    CandidateStartupMatch,
     DiscoveryRun,
+    Founder,
     IntegrationStatus,
     Job,
     StartupCompany,
@@ -41,7 +44,13 @@ from app.services.status import record_opening_check, refresh_hiring_status
 logger = logging.getLogger(__name__)
 
 MAX_RESEARCH_PER_RUN = 14
-MAX_FOUNDERS_PER_RUN = 10
+MAX_FOUNDERS_PER_RUN = 16
+# How long a founder verdict stays fresh. Matched companies without a published
+# address are re-checked after this window so a newly published email is picked
+# up instead of being skipped because the company already had founder rows.
+# Slightly under a day so a once-daily run always re-checks (two runs a day are
+# only a few hours apart and must not double the fetch load).
+FOUNDER_RECHECK_HOURS = 20
 # Upper bound on drafts produced by one daily run per user; the user's own
 # daily_email_limit still caps how many can actually be sent that day.
 MAX_AUTO_DRAFTS_PER_USER = 10
@@ -68,6 +77,15 @@ def contactable_recipients(company: StartupCompany) -> list[tuple[str | None, st
     if company_email and "@" in company_email and company_email not in seen:
         recipients.append((None, company_email))
     return recipients
+
+
+def _has_verified_founder_email(company: StartupCompany) -> bool:
+    """True when at least one founder carries a published/verified address."""
+    return any(
+        (founder.public_email or "").strip()
+        and founder.email_verification_status in {"public_listed", "user_verified"}
+        for founder in company.founders
+    )
 
 
 def source_registry() -> list[dict[str, Any]]:
@@ -341,6 +359,63 @@ def collect_from_sources(db: Session, run: DiscoveryRun, search: str = "") -> di
     return totals
 
 
+def _founder_refresh_candidates(
+    db: Session, limit: int, exclude_ids: set[str] | None = None
+) -> list[StartupCompany]:
+    """Matched startups that still have no published founder address.
+
+    Founder discovery used to skip any company that already had founder rows, so
+    a startup could be matched every day while its founders stayed email-less.
+    Those are exactly the companies the user wants to write to, so they are
+    re-checked once the previous verdict is older than ``FOUNDER_RECHECK_HOURS``.
+    The best match score across active users sets the priority.
+    """
+    if limit <= 0:
+        return []
+    oldest = datetime.now(timezone.utc) - timedelta(hours=FOUNDER_RECHECK_HOURS)
+    best_score = (
+        select(
+            CandidateStartupMatch.startup_id.label("startup_id"),
+            func.max(CandidateStartupMatch.score).label("best_score"),
+        )
+        .join(User, User.id == CandidateStartupMatch.user_id)
+        .where(
+            User.is_active.is_(True),
+            CandidateStartupMatch.status != "dismissed",
+        )
+        .group_by(CandidateStartupMatch.startup_id)
+        .subquery()
+    )
+    stmt = (
+        select(StartupCompany)
+        .join(best_score, best_score.c.startup_id == StartupCompany.id)
+        .where(
+            StartupCompany.is_active.is_(True),
+            ~StartupCompany.id.in_(
+                select(Founder.startup_id).where(
+                    Founder.public_email != "",
+                    Founder.email_verification_status.in_(
+                        ("public_listed", "user_verified")
+                    ),
+                )
+            ),
+            (StartupCompany.founder_checked_at.is_(None))
+            | (StartupCompany.founder_checked_at < oldest),
+        )
+        .order_by(
+            best_score.c.best_score.desc(),
+            StartupCompany.founder_checked_at.asc().nullsfirst(),
+        )
+        .limit(limit + len(exclude_ids or ()))
+    )
+    excluded = exclude_ids or set()
+    return [
+        company
+        for company in db.execute(stmt).scalars()
+        if company.id not in excluded
+    ][:limit]
+
+
 def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_RESEARCH_PER_RUN) -> dict[str, Any]:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=settings.startup_cache_hours)
     stmt = (
@@ -379,25 +454,50 @@ def research_pending_companies(db: Session, run: DiscoveryRun, limit: int = MAX_
         db.commit()
 
     # Founders for the companies researched just now (so a newly discovered
-    # startup is never left without a founder verdict), then the highest-signal
-    # companies still lacking founders.
-    founder_stmt = (
-        select(StartupCompany)
-        .where(StartupCompany.is_active.is_(True))
-        .order_by(StartupCompany.last_researched_at.desc().nullslast())
-        .limit(60)
-    )
+    # startup is never left without a founder verdict), then the highest-scoring
+    # matched companies still missing a published founder address, then a
+    # coverage fallback for recent companies with no founders at all.
     queue: list[StartupCompany] = []
-    seen_ids: set = set()
-    for company in [*researched, *db.execute(founder_stmt).scalars()]:
-        if company.id in seen_ids or company.founders:
-            continue
+    seen_ids: set[str] = set()
+
+    def _enqueue(company: StartupCompany | None) -> None:
+        if company is None or company.id in seen_ids:
+            return
         seen_ids.add(company.id)
+        if _has_verified_founder_email(company):
+            return
         queue.append(company)
+
+    for company in researched:
+        _enqueue(company)
+
+    if len(queue) < MAX_FOUNDERS_PER_RUN:
+        for company in _founder_refresh_candidates(
+            db, MAX_FOUNDERS_PER_RUN - len(queue), exclude_ids=seen_ids
+        ):
+            _enqueue(company)
+
+    if len(queue) < MAX_FOUNDERS_PER_RUN:
+        founder_stmt = (
+            select(StartupCompany)
+            .where(StartupCompany.is_active.is_(True))
+            .order_by(StartupCompany.last_researched_at.desc().nullslast())
+            .limit(60)
+        )
+        for company in db.execute(founder_stmt).scalars():
+            if len(queue) >= MAX_FOUNDERS_PER_RUN:
+                break
+            if company.founders:
+                continue
+            _enqueue(company)
+
     candidates = queue[:MAX_FOUNDERS_PER_RUN]
     for company in candidates:
         try:
-            outcome = discover_founders(db, company)
+            # A queued company has no verified address and is outside the
+            # re-check window, so bypass the 24h discovery cache: the point of
+            # this pass is to fetch the page again and pick up a new address.
+            outcome = discover_founders(db, company, force=True)
             if outcome.get("ok"):
                 stats["founders"] += outcome.get("founders", 0)
         except Exception:
@@ -509,12 +609,58 @@ def _auto_draft_for_user(db: Session, user: User, prefs, stats: dict[str, Any]) 
     return created
 
 
+def enrich_top_matches_for_user(db: Session, user: User, limit: int = 8) -> int:
+    """Ensure the user's top-matched startups have website + founder/email research."""
+    from app.core.timeutils import ensure_utc
+    from app.models import CandidateStartupMatch
+
+    min_score = (user.settings.min_match_score if user.settings else 40) or 40
+    matches = list(
+        db.execute(
+            select(CandidateStartupMatch)
+            .where(
+                CandidateStartupMatch.user_id == user.id,
+                CandidateStartupMatch.score >= min_score,
+                CandidateStartupMatch.status != "dismissed",
+            )
+            .order_by(CandidateStartupMatch.score.desc())
+            .limit(limit * 2)
+        ).scalars()
+    )
+    now = datetime.now(timezone.utc)
+    enriched = 0
+    for match in matches:
+        if enriched >= limit:
+            break
+        company = db.get(StartupCompany, match.startup_id)
+        if company is None:
+            continue
+        has_email = bool(company.public_email) or _has_verified_founder_email(company)
+        checked_at = ensure_utc(company.founder_checked_at)
+        checked_recently = checked_at is not None and (
+            now - checked_at
+        ) < timedelta(hours=FOUNDER_RECHECK_HOURS)
+        if (company.website and company.founders and has_email) or checked_recently:
+            continue
+        try:
+            if not company.website or not company.last_researched_at:
+                research_startup(db, company)
+            discover_founders(db, company)
+            db.commit()
+            enriched += 1
+        except Exception:
+            logger.exception("top-match enrichment failed for %s", company.name)
+            db.rollback()
+    return enriched
+
+
 def match_and_draft_for_users(db: Session, run: DiscoveryRun) -> dict[str, Any]:
     users = list(db.execute(select(User).where(User.is_active.is_(True))).scalars())
     stats = {
         "users": 0,
         "startup_matches": 0,
         "job_matches": 0,
+        "enriched": 0,
         "drafts": 0,
         "auto_sent": 0,
         "notified": 0,
@@ -532,6 +678,9 @@ def match_and_draft_for_users(db: Session, run: DiscoveryRun) -> dict[str, Any]:
             logger.exception("matching failed for user %s", user.id)
             db.rollback()
             continue
+
+        if settings.enable_live_discovery:
+            stats["enriched"] += enrich_top_matches_for_user(db, user)
 
         prefs = user.settings
         if prefs and prefs.auto_generate_emails:
