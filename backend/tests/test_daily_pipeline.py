@@ -333,3 +333,15 @@ def test_founders_matched_only_filter(client, db):
     assert res_matched.status_code == 200
     matched_ids = {item["id"] for item in res_matched.json()["items"]}
     assert matched_ids == {matched_founder.id}
+
+
+def test_cosine_returns_builtin_python_float():
+    import json
+    from app.services.text import cosine
+
+    class _FakeFloat32(float):
+        pass
+
+    result = cosine([_FakeFloat32(0.6), _FakeFloat32(0.8)], [_FakeFloat32(0.6), _FakeFloat32(0.8)])
+    assert type(result) is float
+    assert json.dumps({"semantic": result})

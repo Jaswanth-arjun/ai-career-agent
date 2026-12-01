@@ -311,7 +311,7 @@ def _project_relevance(
         for _, p, shared, families in top
         if _ > 0.05
     ]
-    return round(blended, 4), refs
+    return round(float(blended), 4), refs
 
 
 _EMBED_CACHE: dict[str, list[float] | None] = {}
@@ -417,15 +417,15 @@ def score_job(snapshot: CandidateSnapshot, job: Job, weights: dict[str, float] |
     loc = location_match(snapshot.preferred_locations, job.location, job.is_remote)
 
     subscores = {
-        "skills": round(skills_score, 4),
-        "projects": round(projects_score, 4),
-        "experience": round(experience_score, 4),
-        "role": round(role_score, 4),
+        "skills": round(float(skills_score), 4),
+        "projects": round(float(projects_score), 4),
+        "experience": round(float(experience_score), 4),
+        "role": round(float(role_score), 4),
         "semantic": round(float(semantic), 4),
-        "location": round(loc, 4),
+        "location": round(float(loc), 4),
     }
     total = sum(w.get(k, 0) * v for k, v in subscores.items())
-    raw_score = round(max(0.0, min(1.0, total)) * 100, 1)
+    raw_score = round(float(max(0.0, min(1.0, total)) * 100), 1)
     location_eligible = _job_location_eligible(snapshot.preferred_locations, job)
     direct_project = any(
         ref.get("shared_technologies") or ref.get("shared_families") for ref in project_refs
@@ -624,15 +624,15 @@ def score_startup(
     loc = location_match(snapshot.preferred_locations, company.location, True)
 
     subscores = {
-        "skills": round(skills_score, 4),
-        "projects": round(projects_score, 4),
-        "product": round(product_score, 4),
-        "contribution": round(contribution, 4),
-        "experience": round(experience_score, 4),
-        "location": round(loc, 4),
+        "skills": round(float(skills_score), 4),
+        "projects": round(float(projects_score), 4),
+        "product": round(float(product_score), 4),
+        "contribution": round(float(contribution), 4),
+        "experience": round(float(experience_score), 4),
+        "location": round(float(loc), 4),
     }
     total = sum(w.get(k, 0) * v for k, v in subscores.items())
-    score = round(max(0.0, min(1.0, total)) * 100, 1)
+    score = round(float(max(0.0, min(1.0, total)) * 100), 1)
 
     potential_role = _infer_role(snapshot, company, techs)
     contributions = _contribution_bullets(snapshot, company, techs, project_refs)

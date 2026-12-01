@@ -356,17 +356,18 @@ def hashing_embedding(text: str, dim: int | None = None) -> list[float]:
 
 
 def cosine(a: Iterable[float] | None, b: Iterable[float] | None) -> float:
-    if not a or not b:
+    if a is None or b is None:
         return 0.0
-    va, vb = list(a), list(b)
-    if len(va) != len(vb):
+    va = [float(x) for x in a]
+    vb = [float(y) for y in b]
+    if not va or not vb or len(va) != len(vb):
         return 0.0
     dot = sum(x * y for x, y in zip(va, vb))
     na = math.sqrt(sum(x * x for x in va))
     nb = math.sqrt(sum(y * y for y in vb))
     if na == 0 or nb == 0:
         return 0.0
-    return max(0.0, min(1.0, dot / (na * nb)))
+    return float(max(0.0, min(1.0, dot / (na * nb))))
 
 
 def jaccard(a: Iterable[str], b: Iterable[str]) -> float:
