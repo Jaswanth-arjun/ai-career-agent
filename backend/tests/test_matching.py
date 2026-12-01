@@ -167,6 +167,17 @@ def test_match_type_filter_validation(client, auth):
     assert client.get("/api/matches?type=bogus", headers=auth).status_code == 422
 
 
+def test_cosine_accepts_json_encoded_embeddings():
+    """Some rows stored the vector as a JSON string; that must not crash matching."""
+    from app.services.text import cosine
+
+    assert cosine("[1, 0, 0]", [1.0, 0.0, 0.0]) == 1.0
+    assert cosine("[1, 0]", [0.0, 1.0]) == 0.0
+    assert cosine("not-a-vector", [1.0, 0.0]) == 0.0
+    assert cosine(["x", "y"], [1.0, 0.0]) == 0.0
+    assert cosine(None, [1.0]) == 0.0
+
+
 def test_startup_detail_includes_job_matches_without_crashing(client, auth, db, user_session):
     assert client.post(
         "/api/profile/manual",

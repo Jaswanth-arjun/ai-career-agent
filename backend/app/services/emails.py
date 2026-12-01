@@ -25,6 +25,7 @@ from app.core.timeutils import utc_or_min
 from app.services.ai.guard import sanitize_external
 from app.services.ai.prompts import EMAIL_SCHEMA, EMAIL_SYSTEM, email_prompt
 from app.services.ai.provider import get_provider
+from app.services.matching import rank_projects_for_target
 from app.services.text import content_hash, truncate
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,58 @@ def _top_projects(match: CandidateStartupMatch | CandidateJobMatch | None, limit
     return []
 
 
+def _select_projects(
+    user: User,
+    company: StartupCompany,
+    job: Job | None,
+    match: CandidateStartupMatch | CandidateJobMatch | None,
+    limit: int = 2,
+) -> list[dict]:
+    """Pick projects for this company or posting, freshly ranked by relevance.
+
+    Reusing the projects stored on a match made every email cite the same
+    favourite repository. Ranking again against the live repository set, with
+    the posting's requirements when there is one, keeps each email about work
+    that actually relates to the company being contacted.
+    """
+    profile = user.profile
+    refs: list[dict] = []
+    if profile is not None:
+        if job is not None:
+            skills = [str(s) for s in (job.required_skills or [])] + [
+                str(t) for t in (company.technologies or [])
+            ]
+            text = " ".join(
+                filter(
+                    None,
+                    [
+                        job.job_title,
+                        truncate(job.job_description, 2500),
+                        company.description,
+                        company.product,
+                    ],
+                )
+            )
+        else:
+            skills = [str(t) for t in (company.technologies or [])]
+            text = " ".join(
+                filter(
+                    None,
+                    [
+                        company.name,
+                        company.description,
+                        company.product,
+                        company.target_market,
+                        " ".join(str(t) for t in (company.technologies or [])),
+                    ],
+                )
+            )
+        refs = rank_projects_for_target(profile, text, skills, limit=limit)
+    if not refs:
+        refs = _top_projects(match, limit)
+    return refs
+
+
 def _candidate_bits(user: User) -> dict[str, Any]:
     profile = user.profile
     education = profile.education[0] if profile and profile.education else None
@@ -149,11 +202,15 @@ def _build_context(user: User, company: StartupCompany, founder: Founder | None,
         f"Availability: {bits['availability'] or 'immediately'}",
         f"GitHub: {bits['github']}",
         "",
-        "RELEVANT PROJECTS (verified from GitHub)",
+        "CANDIDATE PROJECTS (verified from GitHub, ranked best fit for this company first)",
     ]
-    for p in projects:
+    for index, p in enumerate(projects, start=1):
+        shared = list(p.get("shared_technologies") or [])
+        stack = ", ".join(shared or (p.get("technologies") or [])[:6])
         lines.append(
-            f"- {p.get('name')}: {p.get('why', '')} Tech: {', '.join(p.get('shared_technologies') or p.get('technologies', [])[:6])} URL: {p.get('url')}"
+            f"{index}. {p.get('name')} — built with {stack}"
+            + (" (overlaps with this company)" if shared else "")
+            + f". {p.get('why', '')} URL: {p.get('url')}"
         )
     if not projects:
         lines.append("- none available")
@@ -201,32 +258,26 @@ def _heuristic_email(
     project = projects[0] if projects else None
     project_line = ""
     if project:
-        tech = ", ".join((project.get("shared_technologies") or project.get("technologies") or [])[:3])
-        project_line = (
-            f"Most relevant is {project['name']} — {project.get('why', '')}"
-            + (f" Stack: {tech}." if tech else "")
-            + (f" {project['url']}" if project.get("url") else "")
-        )
+        shared = list(project.get("shared_technologies") or [])
+        tech = ", ".join((shared or project.get("technologies") or [])[:3])
+        project_line = f"Recently I built {project['name']}" + (f" using {tech}" if tech else "")
+        if shared:
+            project_line += ", the same tools you work with"
+        project_line = project_line.rstrip(".") + "."
+        if project.get("url"):
+            project_line += f" The code is here: {project['url']}."
     skills = ", ".join(bits["skills"][:4]) or "Python and JavaScript"
     signature = _signature(user)
     availability = bits["availability"] or "immediately"
     grad = f"graduating {bits['grad_year']}" if bits["grad_year"] else "a final-year student"
 
     if mode == "job_opening" and job:
-        requirement = (job.required_skills or [skills.split(",")[0]])[0]
-        subject_options = [
-            f"{job.job_title} at {company.name} — {requirement} + {bits['skills'][1] if len(bits['skills']) > 1 else 'full-stack'} work",
-            f"Quick note on the {job.job_title} role at {company.name}",
-            f"{job.job_title}: {bits['name'] or 'candidate'} — {requirement} project work",
-        ]
-        subject = subject_options[0][:200]
+        subject = f"{job.job_title} at {company.name}"[:200]
         body = f"""{greeting}
 
-I saw {company.name} is hiring a {job.job_title}{f" in {job.location}" if job.location else ""}. The {requirement} side of the role is where I've spent most of my time.
+I saw {company.name} is hiring a {job.job_title}{f" in {job.location}" if job.location else ""}, and I'd like to apply.
 
-I'm {grad} in Computer Science{f" at {bits['college']}" if bits['college'] else ""}. {project_line}
-
-{_job_connection(job, bits, company)}
+I'm {grad} in Computer Science{f" at {bits['college']}" if bits['college'] else ""}. {project_line} {_job_connection(job, bits, company)}
 
 I'm looking for a 3-month internship and can start {availability}. Would a 15-minute call this week be useful?
 
@@ -237,20 +288,18 @@ I'm looking for a 3-month internship and can start {availability}. Would a 15-mi
         # Descriptions are full sentences; keeping the trailing period produced
         # "...production processes.." once the template's own '.' was appended.
         tech = (company.technologies or [])[:3]
-        subject = (
-            f"{project['name'] if project else bits['skills'][0] if bits['skills'] else 'Project work'} → {company.name}"
-        )[:200]
+        subject = f"Quick note for {company.name}"[:200]
         body = f"""{greeting}
 
-I've been looking at {company.name}{f" and {product[:160]}" if product else ""}. {_company_hook(company)}
+I've been reading about {company.name}{f" and {product[:140]}" if product else ""}. {_company_hook(company)}
 
-I build with {skills}. {project_line}
+{project_line} Day to day I work with {skills}.
 
 {_fit_connection(company, bits, tech)}
 
-I'm looking for a 3-month internship (open to a PPO conversation if it's a good fit) and can start {availability}. If it's useful, I'd be glad to take on a small concrete task first so you can judge the work directly.
+I'm looking for a 3-month internship (open to a full-time offer later if it works out) and can start {availability}. Happy to do a small task first so you can see how I work.
 
-Worth a short conversation?
+Worth a short chat?
 
 {signature}"""
 
@@ -271,31 +320,32 @@ def _job_connection(job: Job, bits: dict, company: StartupCompany) -> str:
     reqs = [r for r in (job.required_skills or []) if r.lower() in {s.lower() for s in bits["skills"]}]
     if reqs:
         return (
-            f"The posting calls for {', '.join(reqs[:3])}, which is the same set I used to build the project above. "
-            f"I'd expect to contribute to {company.name}'s product code within the first couple of weeks rather than ramping from scratch."
+            f"The posting asks for {', '.join(reqs[:3])}, which is exactly what I used on that project, "
+            f"so I could pick up real tickets at {company.name} in the first week or two."
         )
     return (
-        f"I haven't worked with every item in the posting, but the engineering shape is familiar: I've shipped the API and UI sides of a similar system end to end."
+        "I haven't used every item in the posting, but I've built and shipped the same kind of product "
+        "end to end, so the rest should come quickly."
     )
 
 
 def _company_hook(company: StartupCompany) -> str:
     if company.recent_launches:
         launch = truncate(str(company.recent_launches[0]), 160)
-        return f"The recent work on {launch} is what caught my attention."
+        return f"I saw the work on {launch} and wanted to write."
     if company.technologies:
-        return f"The stack you're running ({', '.join((company.technologies or [])[:3])}) is close to what I use day to day."
-    return "It looks like a small team shipping quickly, which is the environment I want to learn in."
+        return f"You work with {', '.join((company.technologies or [])[:3])}, which is close to what I use every day."
+    return "It looks like a small team that ships fast, which is where I learn best."
 
 
 def _fit_connection(company: StartupCompany, bits: dict, tech: list[str]) -> str:
     shared = [t for t in tech if t.lower() in {s.lower() for s in bits["skills"]}]
     if shared:
         return (
-            f"Since you're working with {', '.join(shared[:2])}, I could probably help with "
-            f"{_contribution_area(shared)} without a long ramp-up."
+            f"Since you use {', '.join(shared[:2])}, I think I could help with "
+            f"{_contribution_area(shared)} without much hand-holding."
         )
-    return "I'd be useful on the implementation side — APIs, integrations and the frontend work around them."
+    return "I'd be most useful on the build side — APIs, integrations and the front end around them."
 
 
 def _contribution_area(shared: list[str]) -> str:
@@ -483,7 +533,7 @@ def generate_email(
             )
         ).scalar_one_or_none()
 
-    projects = _top_projects(job_match or match, 2)
+    projects = _select_projects(user, company, job, job_match or match, 2)
     # ``use_company_email`` asks for a draft to the company's own mailbox even
     # when a founder's personal address exists (used by the daily run, which
     # writes to every published address once).

@@ -41,6 +41,58 @@ def test_validate_email_strips_generic_phrases_and_placeholders(db):
     assert issues
 
 
+def test_email_cites_the_project_that_matches_the_company(db, user_session):
+    """A high-quality unrelated project must not beat the stack-matching one."""
+    user = factories.get_user(db, user_session["email"])
+    factories.make_profile(db, user.id, skills=["Java", "Spring Boot", "React", "Python"])
+    company = factories.make_company(
+        db,
+        "Java Payments Co",
+        technologies=["Java", "Spring Boot", "PostgreSQL"],
+        description="Payments backend built in Java and Spring Boot for merchants.",
+    )
+    founder = factories.make_founder(db, company, email="founder@javapayments.test")
+    factories.add_project(
+        db, user.id, "ATLAS", ["Python", "FastAPI", "OpenAI API"], description="AI assistant", quality=100
+    )
+    factories.add_project(
+        db, user.id, "RecruitFlow", ["Java", "Spring Boot", "PostgreSQL"], description="Recruiting backend", quality=52
+    )
+    db.commit()
+    db.expire_all()
+    user = factories.get_user(db, user_session["email"])
+
+    draft = generate_email(db, user, company.id, founder_id=founder.id, mode="founder_outreach")
+    db.commit()
+    assert "RecruitFlow" in draft.body
+    assert "ATLAS" not in draft.body
+    assert draft.repository_links[0]["name"] == "RecruitFlow"
+
+
+def test_job_draft_picks_the_project_for_the_posting_requirements(db, user_session):
+    """For a job opening the posting's stack decides, not the company's general stack."""
+    user = factories.get_user(db, user_session["email"])
+    factories.make_profile(db, user.id, skills=["Java", "Spring Boot", "Python"])
+    company = factories.make_company(db, "Mixed Stack Co", technologies=["Python"])
+    job = factories.make_job(db, company, title="Java Backend Intern", required=["Java", "Spring Boot"])
+    founder = factories.make_founder(db, company, email="founder@mixedstack.test")
+    factories.add_project(
+        db, user.id, "ATLAS", ["Python", "FastAPI", "OpenAI API"], description="AI assistant", quality=100
+    )
+    factories.add_project(
+        db, user.id, "SpringLedger", ["Java", "Spring Boot", "PostgreSQL"], description="Ledger service", quality=48
+    )
+    db.commit()
+    db.expire_all()
+    user = factories.get_user(db, user_session["email"])
+
+    draft = generate_email(db, user, company.id, founder_id=founder.id, job_id=job.id, mode="job_opening")
+    db.commit()
+    assert job.job_title.lower() in draft.body.lower()
+    assert "SpringLedger" in draft.body
+    assert "ATLAS" not in draft.body
+
+
 def test_generate_email_requires_verified_recipient(db, user_session):
     user = factories.get_user(db, user_session["email"])
     factories.make_profile(db, user.id, skills=["Python", "React"])

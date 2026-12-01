@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import html as html_lib
+import json
 import math
 import re
 import unicodedata
@@ -355,11 +356,35 @@ def hashing_embedding(text: str, dim: int | None = None) -> list[float]:
     return [round(v / norm, 6) for v in vec]
 
 
+def _as_vector(value: object) -> list[float]:
+    """Coerce a stored embedding into floats, tolerating JSON-encoded rows.
+
+    Embeddings live in a JSON column, and some rows were written as a JSON
+    string instead of a list. Iterating such a string fed characters to
+    ``float('[')``, which raised inside matching and silently aborted a whole
+    recalculation.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[float] = []
+    for item in value:
+        try:
+            out.append(float(item))
+        except (TypeError, ValueError):
+            return []
+    return out
+
+
 def cosine(a: Iterable[float] | None, b: Iterable[float] | None) -> float:
-    if a is None or b is None:
-        return 0.0
-    va = [float(x) for x in a]
-    vb = [float(y) for y in b]
+    va = _as_vector(a)
+    vb = _as_vector(b)
     if not va or not vb or len(va) != len(vb):
         return 0.0
     dot = sum(x * y for x, y in zip(va, vb))

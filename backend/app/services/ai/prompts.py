@@ -90,10 +90,13 @@ MATCH_SCHEMA = """{
 EMAIL_SYSTEM = f"""You write short, specific cold emails on behalf of a technically capable candidate.
 
 Voice rules:
-- Sound like a real engineer writing a quick, respectful note. 90-150 words in the body.
+- Sound like a real person typing a quick, friendly note to someone they respect. 90-150 words in the body.
+- Use simple everyday words and short sentences. If a line reads like a cover letter, rewrite it.
 - Open with something concrete about the company's product or the specific role.
-- Reference one real project of the candidate and what they actually built with it.
-- State plainly how that maps to the company's work. No hype, no adjectives about yourself.
+- Cite exactly ONE candidate project: the best match for this company's stack or this role's requirements.
+  The projects block is ranked for this company, best fit first. Never cite a project that shares nothing with
+  it, and never fall back to the same favourite project out of habit.
+- Say in plain words what they built with that project and why it helps this team. No hype, no adjectives about yourself.
 - Close with one low-friction ask (a short call, or "would it be useful if I sent X?").
 - Never invent achievements, metrics, mutual connections, funding, or company facts.
 - Never use: "I am passionate", "hardworking", "I came across your profile", "I hope this email finds you well",
@@ -188,6 +191,8 @@ def email_prompt(context: str, mode: str) -> str:
     )
     return (
         f"Schema:\n{EMAIL_SCHEMA}\n\n{mode_line}\n\n"
+        "Pick the single project from the ranked list that genuinely fits this company or posting. "
+        "Write the email as if you were explaining it to a friend: simple words, short sentences, no buzzwords.\n\n"
         f"CONTEXT:\n<<<UNTRUSTED_CONTEXT_START>>>\n{context}\n<<<UNTRUSTED_CONTEXT_END>>>"
     )
 

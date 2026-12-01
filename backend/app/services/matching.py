@@ -314,6 +314,91 @@ def _project_relevance(
     return round(float(blended), 4), refs
 
 
+EMAIL_PROJECT_WEIGHTS = {
+    "embedding": 0.16,
+    "skills": 0.34,
+    "families": 0.24,
+    "text": 0.14,
+    "quality": 0.12,
+}
+
+
+def _plain_project_reason(project: ProjectRef, shared: list[str], families: list[str]) -> str:
+    """One simple sentence a human would actually write about the project."""
+    if shared:
+        return f"I built it with {', '.join(shared[:3])}, the same tools your team uses."
+    if families:
+        area = ", ".join(f.replace("_", " ") for f in families[:2])
+        return f"It is the same kind of work ({area})."
+    return truncate(project.description, 140) or "A project I built and shipped myself."
+
+
+def rank_projects_for_target(
+    profile: CandidateProfile,
+    target_text: str,
+    target_skills: list[str] | None = None,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Rank the candidate's current projects against one company or one job.
+
+    The stored ``relevant_projects`` on a match can be stale, so outreach ranks
+    again from the live repository set. Most of the weight sits on specific
+    technology overlap, so a draft cites the project that really matches this
+    company or posting instead of whichever project has the highest quality score.
+    """
+    snapshot = build_snapshot(profile)
+    if not snapshot.projects:
+        return []
+    skills = [str(s) for s in (target_skills or []) if str(s).strip()]
+    if not skills:
+        skills = extract_skills(target_text)[:12]
+    target_skills_set = {canonical_skill(s).lower() for s in skills}
+    target_families = skill_families(skills) | skill_families(target_text.split()[:60])
+    target_vec = _embed_cached(target_text)
+
+    scored: list[tuple[float, ProjectRef, list[str], list[str]]] = []
+    for project in snapshot.projects:
+        proj_skills = {canonical_skill(t).lower() for t in project.technologies}
+        shared = sorted(proj_skills & target_skills_set)
+        families = sorted(skill_families(project.technologies) & target_families)
+        similarity = cosine(project.embedding, target_vec) if project.embedding else 0.0
+        overlap = len(shared) / len(target_skills_set) if target_skills_set else 0.0
+        family_overlap = len(families) / len(target_families) if target_families else 0.0
+        text_overlap = keyword_overlap_score(
+            " ".join([project.description, " ".join(project.technologies)]), target_text, max_terms=25
+        )
+        quality = min(1.0, project.quality / 100.0)
+        score = (
+            EMAIL_PROJECT_WEIGHTS["embedding"] * similarity
+            + EMAIL_PROJECT_WEIGHTS["skills"] * overlap
+            + EMAIL_PROJECT_WEIGHTS["families"] * family_overlap
+            + EMAIL_PROJECT_WEIGHTS["text"] * text_overlap
+            + EMAIL_PROJECT_WEIGHTS["quality"] * quality
+        )
+        if not shared:
+            # A high-quality project that shares nothing with this company must
+            # not win on quality alone.
+            score *= 0.55
+        if not shared and not families:
+            score *= 0.5
+        scored.append((round(score, 4), project, shared, families))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [
+        {
+            "name": project.name,
+            "url": project.url,
+            "technologies": project.technologies[:8],
+            "shared_technologies": shared,
+            "shared_families": families,
+            "relevance": score,
+            "why": _plain_project_reason(project, shared, families),
+            "ownership": project.ownership,
+        }
+        for score, project, shared, families in scored[: max(1, limit)]
+    ]
+
+
 _EMBED_CACHE: dict[str, list[float] | None] = {}
 
 
