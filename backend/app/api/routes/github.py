@@ -249,16 +249,17 @@ def connect_with_token(
     try:
         # Interactive request: catalogue every repository, then gather evidence
         # for as many as the time budget allows (the rest wait for next sync).
-        deadline = time.monotonic() + max(10, settings.github_public_sync_seconds)
-        stats = sync_repositories(db, account, deadline=deadline)
-        if time.monotonic() < deadline:
+        deadline = time.monotonic() + min(25, max(10, settings.github_public_sync_seconds))
+        stats = sync_repositories(db, account, limit=15, deadline=deadline)
+        db.commit()
+        if time.monotonic() < deadline and not stats.get("detail_pending"):
             analysis = analyze_all_repositories(db, account, profile)
         else:
             stats["truncated"] = True
             analysis = {
                 "ok": True,
                 "deferred": True,
-                "reason": "GitHub sync time budget reached",
+                "reason": "GitHub sync time budget reached; click Sync repositories to analyse remaining repos",
             }
         detect_skills_from_github(db, profile)
         profile.profile_completeness = compute_completeness(profile)
