@@ -259,6 +259,92 @@ def test_public_connect_requires_username(client, auth):
     assert resp.status_code == 400
 
 
+class TokenGitHubClient(FakeGitHubClient):
+    """Authenticated client: /user plus every repository, private included."""
+
+    def user(self):
+        return self.get("/user")
+
+    def get(self, path, params=None, raw=False):
+        if path == "/user":
+            return {
+                "login": "Jaswanth-arjun",
+                "id": 4242,
+                "avatar_url": "https://avatars.example/u/4242",
+                "html_url": "https://github.com/Jaswanth-arjun",
+                "bio": "",
+                "company": "",
+                "location": "",
+                "public_repos": 43,
+                "followers": 3,
+            }
+        return super().get(path, params, raw)
+
+    def list_repos(self, login=None):
+        return [
+            {**REPO_PAYLOAD, "id": 1, "name": "public-repo", "full_name": "Jaswanth-arjun/public-repo"},
+            {
+                **REPO_PAYLOAD,
+                "id": 2,
+                "name": "private-repo",
+                "full_name": "Jaswanth-arjun/private-repo",
+                "private": True,
+            },
+        ]
+
+
+def test_token_connect_imports_private_repositories(client, auth, db, monkeypatch):
+    """A username lists 43 public repos; a token must import all 55, private too."""
+    import app.api.routes.github as gh_routes
+    import app.services.github_service as gh
+
+    monkeypatch.setattr(gh, "GitHubClient", TokenGitHubClient)
+    monkeypatch.setattr(
+        gh_routes,
+        "sync_repositories",
+        lambda db_, account, **kwargs: {
+            "fetched": 2,
+            "total": 2,
+            "created": 2,
+            "updated": 0,
+            "detail_synced": 0,
+            "detail_pending": 2,
+            "analyzed": 0,
+            "errors": [],
+            "truncated": False,
+        },
+    )
+    monkeypatch.setattr(
+        gh_routes,
+        "analyze_all_repositories",
+        lambda db_, account, profile: {"analyzed": 0, "failed": 0},
+    )
+    monkeypatch.setattr(
+        gh_routes,
+        "recalculate_for_user",
+        lambda db_, user_, company_limit=120: {"ok": True, "startup_matches": 0, "job_matches": 0},
+    )
+
+    resp = client.post(
+        "/api/github/token", json={"token": "ghp_" + "a" * 36}, headers=auth
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["sync"]["total"] == 2
+    assert "ghp_" not in resp.text
+
+    status = client.get("/api/github/status", headers=auth).json()
+    assert status["connected"] is True
+    # The stored token switches the account out of public-only mode.
+    assert status["public_mode"] is False
+
+
+def test_token_connect_rejects_a_placeholder_token(client, auth):
+    resp = client.post("/api/github/token", json={"token": "abc"}, headers=auth)
+    assert resp.status_code == 400
+    assert "personal access token" in resp.json()["detail"]
+
+
 def test_public_connect_flow(client, auth, db, monkeypatch):
     import app.api.routes.github as gh_routes
 

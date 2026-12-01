@@ -5,8 +5,9 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Github,
+    Github,
   Info,
+  KeyRound,
   Link2,
   RefreshCw,
   RotateCcw,
@@ -41,6 +42,7 @@ export default function GitHubPage() {
   const analysis = useApi<any>(() => get("/github/analysis"), []);
   const repositories = useApi<any>(() => get("/github/repositories"), []);
   const [username, setUsername] = useState("");
+  const [token, setToken] = useState("");
   const [busy, setBusy] = useState("");
   const [repoBusy, setRepoBusy] = useState("");
   const [showExcluded, setShowExcluded] = useState(false);
@@ -73,6 +75,22 @@ export default function GitHubPage() {
       const res = await post<any>("/github/public", { username: username.trim() });
       toast.success(res.message);
       setUsername("");
+      await Promise.all([status.reload(), analysis.reload(), repositories.reload()]);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const saveToken = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token.trim()) return;
+    setBusy("token");
+    try {
+      const res = await post<any>("/github/token", { token: token.trim() });
+      toast.success(res.message || "All repositories imported");
+      setToken("");
       await Promise.all([status.reload(), analysis.reload(), repositories.reload()]);
     } catch (err) {
       toast.error(errorMessage(err));
@@ -208,6 +226,13 @@ export default function GitHubPage() {
               </div>
             )}
           </Card>
+
+          <TokenImportCard
+            token={token}
+            setToken={setToken}
+            onSubmit={saveToken}
+            busy={busy === "token"}
+          />
         </div>
       ) : (
         <>
@@ -247,6 +272,15 @@ export default function GitHubPage() {
               </div>
             )}
           </Card>
+
+          {status.data?.public_mode && (
+            <TokenImportCard
+              token={token}
+              setToken={setToken}
+              onSubmit={saveToken}
+              busy={busy === "token"}
+            />
+          )}
 
           <Card>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -423,6 +457,57 @@ export default function GitHubPage() {
         </>
       )}
     </div>
+  );
+}
+
+function TokenImportCard({
+  token,
+  setToken,
+  onSubmit,
+  busy,
+}: {
+  token: string;
+  setToken: (value: string) => void;
+  onSubmit: (e: FormEvent) => void;
+  busy: boolean;
+}) {
+  return (
+    <Card>
+      <CardTitle>Import all repositories (access token)</CardTitle>
+      <p className="text-sm text-slate-400">
+        A public username can only list public repositories, so private ones never appear. Paste a
+        GitHub personal access token to import every repository on the account, private included.
+      </p>
+      <form onSubmit={onSubmit} className="mt-4 space-y-3">
+        <Field label="GitHub access token">
+          <input
+            className="input"
+            type="password"
+            autoComplete="off"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="ghp_… or github_pat_…"
+          />
+        </Field>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" icon={KeyRound} loading={busy} disabled={!token.trim()}>
+            Import all repositories
+          </Button>
+          <a
+            href="https://github.com/settings/tokens/new?scopes=repo&description=Career%20Agent"
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs text-brand-300 hover:underline"
+          >
+            Create a token
+          </a>
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Classic token: enable the <code>repo</code> scope. Fine-grained token: all repositories,
+          Contents and Metadata set to read-only. It is stored encrypted and never shown again.
+        </p>
+      </form>
+    </Card>
   );
 }
 

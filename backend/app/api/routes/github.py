@@ -204,6 +204,102 @@ def connect_public(
     }
 
 
+@router.post("/token")
+def connect_with_token(
+    payload: dict,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Import every repository on the account, private ones included.
+
+    A public username can only ever list public repositories (a GitHub
+    limitation, not ours), so the count the profile page shows - 55 - stays
+    above the imported 43. A personal access token reads ``/user/repos`` as the
+    owner and returns the complete list. The token is encrypted at rest and is
+    never returned to the client.
+    """
+    token = str(payload.get("token") or "").strip()
+    if (
+        not token
+        or len(token) < 20
+        or len(token) > 400
+        or any(ch.isspace() for ch in token)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Paste a GitHub personal access token (ghp_… or github_pat_…)",
+        )
+    try:
+        account = connect_account(
+            db,
+            user,
+            {
+                "access_token": token,
+                "_encrypted": encrypt_secret(token),
+                "scope": "personal access token",
+            },
+        )
+    except GitHubError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=400, detail=f"GitHub rejected this token: {str(exc)[:200]}"
+        ) from exc
+
+    profile = get_or_create_profile(db, user)
+    try:
+        # Interactive request: catalogue every repository, then gather evidence
+        # for as many as the time budget allows (the rest wait for next sync).
+        deadline = time.monotonic() + max(10, settings.github_public_sync_seconds)
+        stats = sync_repositories(db, account, deadline=deadline)
+        if time.monotonic() < deadline:
+            analysis = analyze_all_repositories(db, account, profile)
+        else:
+            stats["truncated"] = True
+            analysis = {
+                "ok": True,
+                "deferred": True,
+                "reason": "GitHub sync time budget reached",
+            }
+        detect_skills_from_github(db, profile)
+        profile.profile_completeness = compute_completeness(profile)
+        refresh_embedding(db, profile)
+        rebuild_profile_analysis(db, profile, force_llm=False)
+        audit.log_event(
+            db,
+            user.id,
+            "github.token_connect",
+            "github_account",
+            account.id,
+            meta={"login": account.login, "repositories": stats.get("total", 0)},
+        )
+        db.commit()
+    except GitHubError as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - best-effort import must not 500
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail=f"GitHub import failed: {str(exc)[:200]}",
+        ) from exc
+
+    try:
+        recalculate_for_user(db, user, company_limit=120)
+        db.commit()
+    except Exception:
+        db.rollback()
+    db.refresh(user)
+    return {
+        "account": github_out(user.github_account),
+        "sync": stats,
+        "analysis": analysis,
+        "message": (
+            f"Connected {account.login} — {stats.get('total', 0)} repositories imported "
+            "(private repositories included)"
+        ),
+    }
+
+
 @router.get("/repositories")
 def list_repositories(user: User = Depends(get_current_user)):
     """Every synced repository, including ones the user removed from their portfolio."""
